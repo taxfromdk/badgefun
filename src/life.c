@@ -134,6 +134,7 @@ static int calib;                                 /* 1: brightness test screen *
 
 static tmosTaskID life_taskid = INVALID_TASK_ID;
 static uint32_t   cur[GW][CW];                    /* cur[x]: column x, bit y = row y */
+static uint8_t    cur_lent;                       /* the board was lent out: Life starts afresh */
 static uint32_t   hash1, hash2;                   /* hashes of the last two generations */
 uint16_t          gray_back[8][LED_COLS];                 /* back buffer             */
 static int        stall, paused, pattern_idx;
@@ -651,12 +652,41 @@ static void fx_stats(uint32_t draw_cycles)
 	}
 }
 
+/* On the USB command "gdmp": send the frame that was just drawn, as text,
+ * a line of 44 two-digit hex numbers (the light of each LED, 0..255) per
+ * row between "DUMP" and "END". For seeing on a PC what the panel shows. */
+volatile uint8_t gray_dump_request;
+
+static void gray_dump(void)
+{
+	char line[2 * LED_COLS + 3];
+	cdc_tx_poll((uint8_t *)"DUMP\r\n", 6, 20);
+	for (int y = 0; y < LED_ROWS; y++) {
+		for (int x = 0; x < LED_COLS; x++) {
+			int level = 0;
+			for (int k = 0; k < 8; k++)
+				level |= ((gray_back[k][x] >> y) & 1) << k;
+			line[2 * x] = "0123456789abcdef"[level >> 4];
+			line[2 * x + 1] = "0123456789abcdef"[level & 15];
+		}
+		line[2 * LED_COLS] = '\r';
+		line[2 * LED_COLS + 1] = '\n';
+		for (int off = 0; off < 2 * LED_COLS + 2; off += 30)
+			cdc_tx_poll((uint8_t *)line + off, 2 * LED_COLS + 2 - off < 30 ? 2 * LED_COLS + 2 - off : 30, 20);
+	}
+	cdc_tx_poll((uint8_t *)"END\r\n", 5, 20);
+}
+
 static uint16_t fx_task(tmosTaskID id, uint16_t events)
 {
 	if (events & EVT_TICK) {
 		if (fx_frame) {
 			uint32_t t0 = RTC_GetCycle32k();
 			fx_frame();
+			if (gray_dump_request) {
+				gray_dump_request = 0;
+				gray_dump();
+			}
 			fx_stats(RTC_GetCycle32k() - t0);
 			if (!show_check())
 				tmos_start_task(fx_taskid, EVT_TICK, MS_TO_TMOS(fx_ms));
@@ -677,6 +707,14 @@ void fx_stop(void)
 {
 	fx_frame = NULL;
 	tmos_stop_task(fx_taskid, EVT_TICK);
+}
+
+/* The board's memory (1024 bytes), for an effect that needs more than there
+ * is while Life is not running. Life starts with a new colony afterwards. */
+void *life_lend_grid(void)
+{
+	cur_lent = 1;
+	return cur;
 }
 
 void life_init(void)
@@ -702,7 +740,8 @@ void life_start(uint16_t *fb)
 	(void)on_next_pattern;
 	seed_test();
 #else
-	if (first) reseed_random();
+	if (first || cur_lent) reseed_random();
+	cur_lent = 0;
 #endif
 	render();
 

@@ -197,6 +197,11 @@ static uint8_t cal_args[18];
 
 static void usb_rx(uint8_t *buf, uint16_t len)
 {
+	if (len >= 4 && memcmp(buf, "gdmp", 4) == 0) {      /* see gray_dump() in life.c */
+		extern volatile uint8_t gray_dump_request;
+		gray_dump_request = 1;
+		return;
+	}
 	if (len >= 8 && memcmp(buf, "gpix", 4) == 0) {      /* see gray_fill() in life.c */
 		memcpy(cal_args, buf + 4, 4);
 		cal_request = 2;
@@ -1217,7 +1222,7 @@ int main()
 	/* Boot straight into the reel of all effects. Long-press KEY2 there returns to the
 	 * normal menu (ANIMATION, BT-PAIRING, CLOCK, GAMES, OFF). */
 	mode = GAME;
-	show_start();
+	fluid_start();
 	while (1) {
 		TMOS_SystemProcess();
 	}

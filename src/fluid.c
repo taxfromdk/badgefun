@@ -1,43 +1,52 @@
-/* Fluid: a name written in ink on a sheet of water, a bright particle that
- * shoots up through it from below and stirs it away, and a camera that
- * floats above.
+/* Fluid: a name written in ink on a sheet of water, three bright particles
+ * that fly through it like fighter jets and stir it up where they pass,
+ * and a camera that floats above.
  *
  * The water is Jos Stam's "Real-Time Fluid Dynamics for Games" (2003): a
- * velocity field that is pushed (by the particle), made free of sources and
+ * velocity field that is pushed (by the particles), made free of sources and
  * sinks (the "project" step: a pressure is found by relaxation and its slope
  * taken off the velocity) and carried along by itself ("advect", by looking
  * back along the flow to where the water came from); the ink is carried along
  * by the same flow in the same way. Looking back and taking the mix of the
  * four cells there is what blurs the ink, as it does in Stam's solver.
  * It blurs the water's turning away too, so the turning is put back the way
- * Fedkiw, Stam and Jensen do it ("vorticity confinement", 2001): where the
- * water spins, it is pushed round the middle of the spin a little more.
+ * Fedkiw, Stam and Jensen do it ("vorticity confinement", 2001), and the
+ * motion as a whole is kept from dying faster than KEEP says.
  *
  * Cut down for a badge with very little RAM:
- *   - the sheet is 32 x 16 cells of ink, one byte each; it has edges, beyond
- *     them is nothing;
- *   - the velocity is on a grid half as fine, 16 x 8, one byte per component
- *     (1/32 of a cell per step); what does not fit in a byte is rounded up
- *     or down by chance, so that slow water keeps moving on average;
+ *   - the sheet is 52 x 22 cells of ink, one byte each, with the name in
+ *     the font of FOSSASIA's Badge Magic app in the middle (fluid_text.h,
+ *     made by tools/badgefun/make_fluid_text.py). It is shown once, with
+ *     nothing round it. The water has no edges, going out on one side is
+ *     coming in on the other, but ink that goes out is gone;
+ *   - the velocity is on a grid half as fine, 26 x 11, one byte per
+ *     component (1/32 of a cell per step); what does not fit in a byte is
+ *     rounded up or down by chance, so that slow water keeps moving;
+ *   - the velocity and four tenths of the ink live in the memory of
+ *     Life's board and of the snake of the Snake game, which is borrowed while Fluid runs (Life starts with a
+ *     new colony afterwards);
  *   - everything else a step needs (pressure, the copies to look back into)
  *     lives in the display's back buffer, which is free between frames.
  *
- * The sheet is not the panel: a camera looks down on it, drifting, turning a
- * little and coming closer and going away again, and each LED shows the mix
- * of the four cells it looks at.
+ * The camera looks down on the sheet. While the name is read it is close and
+ * still, the name filling the panel; the particles come flying in, and when
+ * they have reached the name it moves out, turns a little and follows the
+ * point half way between them. Each LED shows the mix of the four cells it looks at.
  *
- * The particle, the camera and the 12 seconds run on the clock; the water
+ * The particles, the camera and the timing run on the clock; the water
  * takes a step per frame, as many as the badge manages. Every cell also
  * leaks a little of its ink, so it all ends in black; then the name is
- * written afresh. The name is set in the font of FOSSASIA's Badge Magic app
- * (fluid_text.h, made by tools/badgefun/make_fluid_text.py).
+ * written afresh.
  *
  *   KEY1 short : write the name afresh
  *   KEY2 short : the next effect (Mandel)
  *   KEY2 long  : the menu
  */
+/* (the rest of the firmware is built for size; this needs speed) */
+#pragma GCC optimize ("O2")
 #include "life.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -45,37 +54,83 @@
 #include "CH58xBLE_LIB.h"
 #include "button.h"
 #include "leddrv.h"
+#ifdef FLUID_TIMING
+#include "usb/usb.h"
+#endif
 
-#define GW          32                     /* the sheet of ink */
-#define GH          16
+#define GW          60                     /* the sheet of ink: as large as the memory allows */
+#define GH          20
 #include "fluid_text.h"                    /* fluid_text[GH][GW] */
+/* The particles fly in a space three sheets wide and high, so that they are
+ * not seen again and again as the water is. */
+#define PW          (3 * GW)
+#define PH          (3 * GH)
+#define OWN_ROWS    13                     /* rows of ink in Fluid's own memory, */
+                                           /* ... the rest in the memory of Life's board, after the velocity */
 
 #define FRAME_MS    2
-#define STIR_TICKS  (12 * 1600)            /* 12 s of stirring ... */
+#define HOLD_TICKS  (3 * 1600)             /* 3 s for reading the name ... */
+#define STIR_TICKS  (HOLD_TICKS + 7 * 1600)  /* ... 7 s of stirring ... */
 #define FADE_TICKS  (1600 * 3 / 2)         /* ... 1.5 s of fading  */
 #define VW          (GW / 2)               /* velocity grid: cells of 2 x 2 ink cells */
 #define VH          (GH / 2)
 #define VN          (VW * VH)
 #define ONE         32                     /* velocity 1.0: a velocity cell a step */
-#define SPIN        5                      /* of 32: how much of a cell's spin is put back each step */
-#define PASS_TICKS  (1600 * 5 / 2)         /* the particle comes through every 2.5 s ... */
-#define FLY_TICKS   640                    /* ... and takes 0.4 s over it */
+#ifndef SPIN
+#define SPIN        10                     /* of 32: how much of a cell's spin is put back each step */
+#endif
+#ifndef KEEP
+#define KEEP        234                    /* of 256: the motion that is left after a step */
+#endif
+#define WEAR        250                    /* of 256: the ink that is left after a step in moving water */
 #define LEAK        63                     /* of 64: the ink that is left after a leak */
-#define RELAX       8                      /* turns of the pressure relaxation */
+#ifndef SIDE
+#define SIDE        7                      /* of 8: how much of its speed a particle gives the cells beside it */
+#endif
+#define RELAX       3                      /* turns of the pressure relaxation */
+#ifndef CALM
+#define CALM        32                     /* of 256 cells a step: slower water does not move ink */
+#endif
+#define REACH       3                      /* how many cells back the ink looks at most */
 
 void return_to_menu(void);
 
-static uint8_t  ink[GH][GW];               /* how much ink, 0..255 */
-static int8_t   vel[2][VN];                /* x and y, in 1/ONE velocity cell a step */
+static uint8_t  ink_own[OWN_ROWS][GW];     /* how much ink, 0..255: the first rows ... */
+static uint8_t *ink_lent;                  /* ... and the rest, in Life's memory */
+static uint32_t hit_at;                    /* when the first particle reached the letters (0: not yet) */
+static int8_t  *vel;                       /* x then y, VN each, in 1/ONE velocity cell a step */
 static uint32_t age, last_clock;           /* ticks of 1/1600 s since the name was written */
 static uint32_t cam_clock;                 /* the camera's own time: it never starts afresh */
 static uint8_t  written, frame_no;
-static int      part[2], part_was[2];      /* the particle: ink cells, Q8 */
+#define NPART       2
+static int      part[NPART][2], part_was[NPART][2];    /* the particles: ink cells, Q8 */
+static uint16_t heading[NPART];            /* where each is flying: turns, Q16 */
+/* How heavy each is: a heavy one drags more water along and is harder to
+ * turn; the camera follows the heaviest. */
+static const uint8_t weight[NPART] = { 4, 3 };
+/* The middle of the sheet that is shown, the middle one of the particles'
+ * space (Q8): where the letters are and where the camera looks at first.
+ * Later it follows the particles. */
+#define CAM_X       ((GW << 8) + (GW << 7))
+#define CAM_Y       ((GH << 8) + (GH << 7))
+static int      cam[2];
 
-/* The display's back buffer, borrowed between frames. */
+/* The display's back buffer, borrowed between frames. The steps use its
+ * first 2 * VN bytes; after that comes a map with a bit per velocity cell:
+ * where the water moves or a neighbour's does. Most of
+ * the sheet is still most of the time, and still water costs nothing. */
 #define SCRATCH ((void *)gray_back)
+#define ACTIVE  ((uint8_t *)gray_back + 2 * VN)
+#define BIT(map, n)  ((map)[(n) >> 3] >> ((n) & 7) & 1)
+static int any_active;
 
 static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+static inline int wrap(int v, int n) { return v < 0 ? v + n : v >= n ? v - n : v; }   /* one step out at most */
+static inline int wrap_any(int v, int n) { v %= n; return v < 0 ? v + n : v; }
+static inline uint8_t *ink_row(int y)
+{
+	return y < OWN_ROWS ? ink_own[y] : ink_lent + (y - OWN_ROWS) * GW;
+}
 
 /* 0..255, at random: added before bits are cut off a number, it makes the
  * cutting round up or down by chance, right on average. */
@@ -95,91 +150,180 @@ static int isqrt(int v)
 	return r;
 }
 
-/* Velocity at cell (i, j); the edges hold the water still. */
+/* Velocity at cell (i, j), which may be one step outside the grid. */
 static inline int vat(const int8_t *f, int i, int j)
 {
-	return (i < 0 || i >= VW || j < 0 || j >= VH) ? 0 : f[j * VW + i];
+	return f[wrap(j, VH) * VW + wrap(i, VW)];
 }
 
 /* Velocity at a point given in velocity cells (Q8), mixed from the four round it. */
 static int sample_vel(const int8_t *f, int x, int y)
 {
-	x -= 128;                              /* cell centres are at .5 */
-	y -= 128;
+	x = wrap_any(x - 128, VW << 8);        /* cell centres are at .5 */
+	y = wrap_any(y - 128, VH << 8);
 	int i = x >> 8, j = y >> 8, fx = x & 255, fy = y & 255;
 	int a = vat(f, i, j), b = vat(f, i + 1, j), c = vat(f, i, j + 1), d = vat(f, i + 1, j + 1);
 	return ((a * (256 - fx) + b * fx) * (256 - fy) + (c * (256 - fx) + d * fx) * fy + (dither() << 8)) >> 16;
 }
 
+static void birds_start(void);
+
+/* v - w the short way round a sheet n wide (all Q8). */
+static inline int short_way(int d, int n)
+{
+	d = wrap_any(d + n / 2, n) - n / 2;
+	return d;
+}
+
+
+/* The name, once, filling the sheet, at twice the font's size; the camera
+ * starts close, so the letters are larger than the panel is high. Dimmer
+ * than the particles. */
 static void write_name(void)
 {
-	for (int y = 0; y < GH; y++)                           /* shown at 6/10 of full brightness: the particle is brighter */
+	for (int y = 0; y < GH; y++)                           /* the name, once, in the middle */
 		for (int x = 0; x < GW; x++)
-			ink[y][x] = (uint8_t)(fluid_text[y][x] * 3 / 8);
-	memset(vel, 0, sizeof(vel));
+			ink_row(y)[x] = (uint8_t)(fluid_text[y][x] * 5 / 8);
+	memset(vel, 0, 2 * VN);
 	age = 0;
+	hit_at = 0;
+	cam[0] = CAM_X;
+	cam[1] = CAM_Y;
+	birds_start();
 }
 
-/* Where the particle is at a time (ink cells, Q8). Every 2.5 s it comes
- * from below the letters and shoots up through them, a little aslant, each
- * time through another part of the name; the rest of the time it is away
- * above the sheet, and the water is left to turn. */
-static void particle(uint32_t ticks, int p[2])
+/* The particles fly like fighter jets: fast and straight for long
+ * stretches, then a hard banked turn, then straight again; each with a
+ * rhythm of its own, and each drawn towards the other and towards the
+ * letters, so that they keep chasing and crossing there. They come flying
+ * in when the name has been read, from another side and distance every
+ * time. Their space has no edges either. */
+static void birds_start(void)
 {
-	static const int8_t where[] = { 9, 22, 15, 26, 6, 19 };
-	uint32_t pass = ticks / PASS_TICKS, t = ticks % PASS_TICKS;
-	int x = where[pass % 6], lean = (pass & 1) ? 3 : -3;
-	if (t > FLY_TICKS)
-		t = FLY_TICKS;
-	p[1] = ((GH + 5) << 8) - (int)(t * ((GH + 10) << 8) / FLY_TICKS);
-	p[0] = (x << 8) + lean * (int)(t * 256 / FLY_TICKS);
+	static uint32_t turn;
+	turn += TMOS_GetSystemClock() * 2654435761u;       /* another way in every time */
+	for (int i = 0; i < NPART; i++) {
+		/* out of sight, a third of the way round from the last, give or take;
+		 * 34 to 46 cells out; flying at the letters, give or take 20 degrees */
+		uint32_t from = (turn >> 16) + (uint32_t)i * (65536 / NPART) + (uint32_t)dither() * 40;
+		int far = 34 + dither() * 12 / 256;
+		part[i][0] = CAM_X + isin16(from + 16384u) * far / 4;
+		part[i][1] = CAM_Y + isin16(from) * far / 4;
+		heading[i] = (uint16_t)(from + 32768u + (uint32_t)(dither() - 128) * 28);
+	}
 }
 
-/* The particle drags the water it flies through along: the cell it is in
- * takes up its speed, the cells beside it half of it. The water it pushes
+static void birds_fly(uint32_t ticks, uint32_t dt)
+{
+	static const uint8_t pace[NPART][2] = { { 37, 23 }, { 53, 29 } };  /* periods, tenths of a second */
+	if (ticks < HOLD_TICKS)                        /* the name is left alone at first */
+		return;
+	/* the first one to reach the letters lets the camera go */
+	for (int i = 0; i < NPART && !hit_at; i++)
+		if (abs(short_way(part[i][0] - CAM_X, PW << 8)) < 13 << 8 && abs(short_way(part[i][1] - CAM_Y, PH << 8)) < 6 << 8)
+			hit_at = ticks;
+	uint32_t t = ticks * 41;                       /* turns of a second, Q16 (65536 / 1600) */
+	for (int i = 0; i < NPART; i++) {
+		/* how hard it banks, in turns a second Q10: nothing most of the
+		 * time, hard for a moment (the fifth power of a slow swing, and
+		 * the cube of another) */
+		int a = isin16(t * 10 / pace[i][0] + (uint32_t)i * 20000);
+		int b = isin16(t * 10 / pace[i][1] + (uint32_t)i * 9000);
+		int a5 = ((((a * a) >> 10) * ((a * a) >> 10)) >> 10) * a >> 10;
+		int b3 = ((b * b) >> 10) * b >> 10;
+		int bank = a5 + (b3 >> 1);                 /* up to 1.5 turns a second */
+		int fx = isin16(heading[i] + 16384u), fy = isin16(heading[i]);      /* forward, Q10 */
+		/* drawn to the other one: banks towards it, harder the more it is off to the side */
+		int o = (i + 1) % NPART;
+		int ox = short_way(part[o][0] - part[i][0], PW << 8), oy = short_way(part[o][1] - part[i][1], PH << 8);
+		int side = (fx * (oy >> 4) - fy * (ox >> 4)) >> 10;                 /* cells to the left / right, Q4 */
+		int pull = 0;                              /* what draws it aside */
+		pull += clampi(side * 3, -400, 400);
+		/* and to where the letters are (were): the same, and hard when it is far off */
+		int hx = short_way(CAM_X - part[i][0], PW << 8), hy = short_way(CAM_Y - part[i][1], PH << 8);
+		int off = (fx * (hy >> 4) - fy * (hx >> 4)) >> 10;
+		pull += clampi(off * 4, -450, 450);
+		bank = (bank * (7 - weight[i]) + pull * (6 - weight[i])) / 4;      /* a light one turns more easily */
+		if (abs(hx) > 26 << 8 || abs(hy) > 12 << 8)
+			bank = off > 0 ? 800 : -800;
+		heading[i] = (uint16_t)(heading[i] + bank * (int)dt / 25);          /* Q10 turns/s * ticks / 1600 * 64 */
+		fx = isin16(heading[i] + 16384u); fy = isin16(heading[i]);
+		int speed = 34 - (abs(bank) >> 7);             /* cells a second: 34 flat out, 22 in the hardest turn */
+		part[i][0] = wrap_any(part[i][0] + fx * speed * (int)dt / 6400, PW << 8);   /* Q10 * cells/s * ticks / 1600 -> Q8 */
+		part[i][1] = wrap_any(part[i][1] + fy * speed * (int)dt / 6400, PH << 8);
+	}
+}
+
+/* A particle drags the water it flies through along: the cell it is in
+ * takes up its speed, the cells round it most of it. The water it pushes
  * ahead has to come back round its sides: a pair of whirls. */
-static void push(const int p[2], const int was[2])
+static void push(const int p[2], const int was[2], int heavy)
 {
-	int vx = (p[0] - was[0]) * ONE / 512, vy = (p[1] - was[1]) * ONE / 512;   /* velocity cells a step */
-	int ci = p[0] >> 9, cj = p[1] >> 9;
+	int vx = clampi(short_way(p[0] - was[0], PW << 8) * ONE / 512, -100, 100);    /* velocity cells a step */
+	int vy = clampi(short_way(p[1] - was[1], PH << 8) * ONE / 512, -100, 100);
+	if (p[0] < GW << 8 || p[0] >= 2 * GW << 8 || p[1] < GH << 8 || p[1] >= 2 * GH << 8)
+		return;                                            /* not over the sheet */
+	int ci = (p[0] >> 9) - VW, cj = (p[1] >> 9) - VH;
 	for (int j = cj - 1; j <= cj + 1; j++)
 		for (int i = ci - 1; i <= ci + 1; i++) {
-			if (i < 0 || i >= VW || j < 0 || j >= VH)
-				continue;
-			int w = (i == ci && j == cj) ? 8 : (i == ci || j == cj) ? 4 : 0;      /* of 8 */
-			int8_t *u = &vel[0][j * VW + i], *v = &vel[1][j * VW + i];
+			int w = ((i == ci && j == cj) ? 8 : (i == ci || j == cj) ? SIDE : SIDE / 2) * heavy / 4;   /* of 8 */
+			int n = wrap(j, VH) * VW + wrap(i, VW);
+			int8_t *u = &vel[n], *v = &vel[VN + n];
 			*u = (int8_t)clampi(*u + (vx - *u) * w / 8, -127, 127);
 			*v = (int8_t)clampi(*v + (vy - *v) * w / 8, -127, 127);
 		}
+}
+
+static void find_active(void)
+{
+	memset(ACTIVE, 0, (VN + 7) / 8);
+	any_active = 0;
+	for (int j = 0, n = 0; j < VH; j++)
+		for (int i = 0; i < VW; i++, n++) {
+			if (abs(vel[n]) < 3 && abs(vel[VN + n]) < 3)
+				continue;
+			any_active = 1;
+			for (int dj = -1; dj <= 1; dj++)               /* it and the eight round it */
+				for (int di = -1; di <= 1; di++) {
+					int m = wrap(j + dj, VH) * VW + wrap(i + di, VW);
+					ACTIVE[m >> 3] |= (uint8_t)(1 << (m & 7));
+				}
+		}
+	for (int n = 0; n < VN; n++)
+		if (!BIT(ACTIVE, n))
+			vel[n] = vel[VN + n] = 0;                      /* nothing near: quite still */
 }
 
 /* Stam's project(): find the pressure whose slope, taken off the velocity,
  * leaves no cell gaining or losing water. */
 static void project(void)
 {
-	int16_t *p = SCRATCH, *div = p + VN;
+	int16_t *p = SCRATCH;
 	memset(p, 0, VN * sizeof(int16_t));
-	for (int j = 0; j < VH; j++)                           /* what flows out of each cell (x4 for precision) */
-		for (int i = 0; i < VW; i++)
-			div[j * VW + i] = (int16_t)((vat(vel[0], i + 1, j) - vat(vel[0], i - 1, j)
-			                           + vat(vel[1], i, j + 1) - vat(vel[1], i, j - 1)) * 4);
 	for (int turn = 0; turn < RELAX; turn++) {
 		int n = 0;
-		for (int j = 0; j < VH; j++)
+		for (int j = 0; j < VH; j++) {
+			int ju = wrap(j - 1, VH) * VW, jd = wrap(j + 1, VH) * VW, jj = j * VW;
 			for (int i = 0; i < VW; i++, n++) {
-				int sum = p[i > 0 ? n - 1 : n] + p[i < VW - 1 ? n + 1 : n]
-				        + p[j > 0 ? n - VW : n] + p[j < VH - 1 ? n + VW : n];
-				p[n] = (int16_t)((sum - div[n]) >> 2);
+				int il = wrap(i - 1, VW), ir = wrap(i + 1, VW);
+				/* what flows out of the cell (x4 for precision) */
+				int div = (vel[jj + ir] - vel[jj + il] + vel[VN + jd + i] - vel[VN + ju + i]) * 4;
+				p[n] = (int16_t)((p[jj + il] + p[jj + ir] + p[ju + i] + p[jd + i] - div) >> 2);
 			}
-	}
-	for (int j = 0; j < VH; j++)
-		for (int i = 0; i < VW; i++) {
-			int n = j * VW + i;
-			int gx = p[i < VW - 1 ? n + 1 : n] - p[i > 0 ? n - 1 : n];
-			int gy = p[j < VH - 1 ? n + VW : n] - p[j > 0 ? n - VW : n];
-			vel[0][n] = (int8_t)clampi((vel[0][n] * 16 - gx + (dither() >> 4)) >> 4, -127, 127);
-			vel[1][n] = (int8_t)clampi((vel[1][n] * 16 - gy + (dither() >> 4)) >> 4, -127, 127);
 		}
+	}
+	/* the slope is taken from p while the velocity is rewritten: that is
+	 * all right, p is not touched here */
+	for (int j = 0; j < VH; j++) {
+		int ju = wrap(j - 1, VH) * VW, jd = wrap(j + 1, VH) * VW, jj = j * VW;
+		for (int i = 0; i < VW; i++) {
+			int n = jj + i;
+			int gx = p[jj + wrap(i + 1, VW)] - p[jj + wrap(i - 1, VW)];
+			int gy = p[jd + i] - p[ju + i];
+			vel[n] = (int8_t)clampi((vel[n] * 16 - gx + (dither() >> 4)) >> 4, -127, 127);
+			vel[VN + n] = (int8_t)clampi((vel[VN + n] * 16 - gy + (dither() >> 4)) >> 4, -127, 127);
+		}
+	}
 }
 
 /* Vorticity confinement: find how much the water spins in each cell, and
@@ -189,82 +333,140 @@ static void keep_spinning(void)
 	int16_t *w = SCRATCH;
 	for (int j = 0; j < VH; j++)
 		for (int i = 0; i < VW; i++)
-			w[j * VW + i] = (int16_t)(vat(vel[1], i + 1, j) - vat(vel[1], i - 1, j)
-			                        - vat(vel[0], i, j + 1) + vat(vel[0], i, j - 1));
-	for (int j = 1; j < VH - 1; j++)
-		for (int i = 1; i < VW - 1; i++) {
-			int n = j * VW + i;
-			int gx = abs(w[n + 1]) - abs(w[n - 1]), gy = abs(w[n + VW]) - abs(w[n - VW]);
-			int len = isqrt(gx * gx + gy * gy);
+			w[j * VW + i] = (int16_t)(vat(vel + VN, i + 1, j) - vat(vel + VN, i - 1, j)
+			                        - vat(vel, i, j + 1) + vat(vel, i, j - 1));
+	for (int j = 0; j < VH; j++) {
+		int ju = wrap(j - 1, VH) * VW, jd = wrap(j + 1, VH) * VW, jj = j * VW;
+		for (int i = 0; i < VW; i++) {
+			int n = jj + i;
+			if (!w[n] || !BIT(ACTIVE, n))
+				continue;
+			int gx = abs(w[jj + wrap(i + 1, VW)]) - abs(w[jj + wrap(i - 1, VW)]);
+			int gy = abs(w[jd + i]) - abs(w[ju + i]);
+			int lx = abs(gx), ly = abs(gy);
+			int len = lx > ly ? lx + ly / 2 : ly + lx / 2;     /* near enough, and no square root */
 			if (!len)
 				continue;
 			/* towards the middle of the spin is (gx, gy) / len; the push is across that */
-			int fx = gy * w[n] * SPIN / len, fy = -gx * w[n] * SPIN / len;        /* x 64 */
-			vel[0][n] = (int8_t)clampi(vel[0][n] + ((fx + (dither() >> 2)) >> 6), -127, 127);
-			vel[1][n] = (int8_t)clampi(vel[1][n] + ((fy + (dither() >> 2)) >> 6), -127, 127);
+			int fx = gy * w[n] * (2 * SPIN) / len, fy = -gx * w[n] * (2 * SPIN) / len;        /* x 64 */
+			vel[n] = (int8_t)clampi(vel[n] + ((fx + (dither() >> 2)) >> 6), -127, 127);
+			vel[VN + n] = (int8_t)clampi(vel[VN + n] + ((fy + (dither() >> 2)) >> 6), -127, 127);
 		}
+	}
 }
 
-/* Stam's advect() for the velocity itself. */
+static uint32_t motion(void)
+{
+	uint32_t e = 0;
+	for (int n = 0; n < 2 * VN; n++)
+		e += (uint32_t)(vel[n] * vel[n]);
+	return e;
+}
+
+/* Stam's advect() for the velocity itself. Looking back and mixing four
+ * cells wears the motion down far faster than water would lose it (a whirl
+ * here is only a few cells wide), so afterwards all of it is made stronger
+ * by the same factor, until what is lost in a step is what KEEP says. */
 static void advect_velocity(void)
 {
 	int8_t *old = SCRATCH;
-	memcpy(old, vel, sizeof(vel));
+	uint32_t before = motion();
+	if (!before)
+		return;
+	memcpy(old, vel, 2 * VN);
 	for (int j = 0; j < VH; j++)
 		for (int i = 0; i < VW; i++) {
 			int n = j * VW + i;
+			if (!BIT(ACTIVE, n))
+				continue;                                  /* still water stays as it is */
 			int x = (i << 8) + 128 - old[n] * 256 / ONE;       /* where this water was */
 			int y = (j << 8) + 128 - old[VN + n] * 256 / ONE;
-			vel[0][n] = (int8_t)sample_vel(old, x, y);
-			vel[1][n] = (int8_t)sample_vel(old + VN, x, y);
+			vel[n] = (int8_t)sample_vel(old, x, y);
+			vel[VN + n] = (int8_t)sample_vel(old + VN, x, y);
 		}
+	/* On a sheet without edges every push leaves the whole of the water
+	 * drifting a little, and nothing ever stops that: take the drift out. */
+	for (int k = 0; k < 2; k++) {
+		int8_t *f = vel + k * VN;
+		int sum = 0;
+		for (int n = 0; n < VN; n++)
+			sum += f[n];
+		int mean = (sum * 256) / VN;                       /* Q8 */
+		if (mean)
+			for (int n = 0; n < VN; n++)
+				if (f[n])
+					f[n] = (int8_t)clampi((f[n] * 256 - mean + dither()) >> 8, -127, 127);
+	}
+	uint32_t after = motion();
+	if (after > 16 && after < before) {
+		uint32_t r = (uint32_t)(((uint64_t)before << 8) / after);      /* Q8; the factor is its root */
+		if (r > 640) r = 640;
+		int f = isqrt((int)(r << 8)) * KEEP >> 8;          /* Q8 */
+		for (int n = 0; n < 2 * VN; n++)
+			vel[n] = (int8_t)clampi((vel[n] * f + dither()) >> 8, -127, 127);
+	}
 }
 
-/* ... and for the ink, cell by cell. */
+/* ... and for the ink, cell by cell and in place, to save memory: a row is
+ * worked out into a spare one and only then written, and the REACH rows
+ * above, already rewritten but still looked back into, are kept in copies.
+ * So the ink never looks back more than REACH cells up or down.
+ *
+ * The water goes round, but the ink does not: what is carried out over an
+ * edge of the sheet is gone, and what comes in over one is clear water.
+ * Otherwise the sheet would fill up with ink from its own other side. */
 static void advect_ink(void)
 {
-	uint8_t (*old)[GW] = SCRATCH;
-	int leak = (++frame_no & 15) == 0;                     /* every cell leaks a little, every 16th
-	                                                          step: slowly it all ends in black */
-	memcpy(old, ink, sizeof(ink));
-	for (int y = 0; y < GH; y++)
+	uint8_t (*ring)[GW] = SCRATCH, *spare = (uint8_t *)(ring + REACH), *clear = spare + GW;
+	int leak = (++frame_no & 15) == 0 && age >= HOLD_TICKS;   /* every cell leaks a little, every 16th
+	                                                             step: slowly it all ends in black */
+	memset(clear, 0, GW);
+	for (int y = 0; y < GH; y++) {
+		const uint8_t *here = ink_row(y);
+		int moved = 0;
 		for (int x = 0; x < GW; x++) {
+			if (!BIT(ACTIVE, (y >> 1) * VW + (x >> 1))) {      /* still water: the ink stays */
+				spare[x] = (uint8_t)(leak ? here[x] * LEAK / 64 : here[x]);
+				continue;
+			}
 			/* the flow here: the mix of the four velocity cells round it, with
 			 * weights in quarters (an ink cell sits at .25 or .75 of one) */
 			int ci = (x - 1) >> 1, cj = (y - 1) >> 1;
 			int wx = (x & 1) ? 1 : 3, wy = (y & 1) ? 1 : 3;    /* share of the cell to the right / below */
 			int w00 = (4 - wx) * (4 - wy), w10 = wx * (4 - wy), w01 = (4 - wx) * wy, w11 = wx * wy;
-			int u = vat(vel[0], ci, cj) * w00 + vat(vel[0], ci + 1, cj) * w10
-			      + vat(vel[0], ci, cj + 1) * w01 + vat(vel[0], ci + 1, cj + 1) * w11;
-			int v2 = vat(vel[1], ci, cj) * w00 + vat(vel[1], ci + 1, cj) * w10
-			       + vat(vel[1], ci, cj + 1) * w01 + vat(vel[1], ci + 1, cj + 1) * w11;
-			int sx = (x << 8) - u;                             /* u / 16 / ONE velocity cells = u ink cells / 256 */
-			int sy = (y << 8) - v2;
-			sx = clampi(sx, 0, (GW - 1) << 8);
-			sy = clampi(sy, 0, (GH - 1) << 8);
-			int i = sx >> 8, j = sy >> 8, fx = sx & 255, fy = sy & 255;
-			int i1 = i < GW - 1 ? i + 1 : i, j1 = j < GH - 1 ? j + 1 : j;
-			int v = ((old[j][i] * (256 - fx) + old[j][i1] * fx) * (256 - fy)
-			       + (old[j1][i] * (256 - fx) + old[j1][i1] * fx) * fy + 32768) >> 16;
-			ink[y][x] = (uint8_t)(leak ? v * LEAK / 64 : v);
+			int u = vat(vel, ci, cj) * w00 + vat(vel, ci + 1, cj) * w10
+			      + vat(vel, ci, cj + 1) * w01 + vat(vel, ci + 1, cj + 1) * w11;
+			int v2 = vat(vel + VN, ci, cj) * w00 + vat(vel + VN, ci + 1, cj) * w10
+			       + vat(vel + VN, ci, cj + 1) * w01 + vat(vel + VN, ci + 1, cj + 1) * w11;
+			/* Water that hardly moves leaves the ink where it is: looking back
+			 * a fraction of a cell and mixing would blur the names away in a
+			 * few seconds, all over the sheet. */
+			if (abs(u) < CALM && abs(v2) < CALM) {
+				spare[x] = (uint8_t)(leak ? here[x] * LEAK / 64 : here[x]);
+				continue;
+			}
+			moved = 1;
+			int sx = x * 256 - u;                              /* u / 16 / ONE velocity cells = u ink cells / 256 */
+			int sy = y * 256 - clampi(v2, -(REACH << 8) + 1, (REACH << 8) - 256);
+			int i = sx >> 8, fx = sx & 255, fy = sy & 255;     /* (>> rounds down, also below zero) */
+			int j = sy >> 8;                                   /* y - REACH .. y + REACH - 1 */
+			const uint8_t *r0 = clear, *r1 = clear;
+			for (int k = 0; k < 2; k++) {
+				int r = j + k;
+				const uint8_t *row = (r < 0 || r >= GH) ? clear        /* beyond the edge */
+				                   : r >= y ? ink_row(r)               /* not rewritten yet */
+				                   : ring[r % REACH];                  /* a row just above */
+				if (k) r1 = row; else r0 = row;
+			}
+			int a0 = (i >= 0 && i < GW), a1 = (i + 1 >= 0 && i + 1 < GW);
+			int v = (((a0 ? r0[i] : 0) * (256 - fx) + (a1 ? r0[i + 1] : 0) * fx) * (256 - fy)
+			       + ((a0 ? r1[i] : 0) * (256 - fx) + (a1 ? r1[i + 1] : 0) * fx) * fy + 32768) >> 16;
+			spare[x] = (uint8_t)((v * WEAR + dither()) >> 8);  /* ink that is stirred thins out */
 		}
-}
-
-/* Ink at a point of the sheet (cells, Q8; a cell's middle is at .5): the mix
- * of the four cells round it; nothing beyond the edges. */
-static inline int ink_cell(int i, int j)
-{
-	return (i < 0 || i >= GW || j < 0 || j >= GH) ? 0 : ink[j][i];
-}
-static int ink_at(int x, int y)
-{
-	x -= 128;
-	y -= 128;
-	int i = x >> 8, j = y >> 8, fx = x & 255, fy = y & 255;
-	if (i < -1 || i >= GW || j < -1 || j >= GH)
-		return 0;
-	return ((ink_cell(i, j) * (256 - fx) + ink_cell(i + 1, j) * fx) * (256 - fy)
-	      + (ink_cell(i, j + 1) * (256 - fx) + ink_cell(i + 1, j + 1) * fx) * fy) >> 16;
+		memcpy(ring[y % REACH], here, GW);                     /* the row as it was */
+		if (moved || leak)
+			memcpy(ink_row(y), spare, GW);
+	}
 }
 
 /* How bright an amount of ink looks: its square root, so that thin ink
@@ -288,39 +490,64 @@ static const uint8_t ink_look[256] = {
 	247,248,248,249,249,250,250,251,251,252,252,253,253,254,254,255,
 };
 
-/* The camera floats above the sheet: it looks at a point that drifts round
- * the middle, from a height that comes and goes (0.5 to 0.9 cells an LED:
- * the letters are up to twice as big on the panel as they are on the sheet),
- * turned a little one way and then the other. */
+/* The camera floats above the sheet. While the name is read it is still and
+ * close, one name filling the panel; then it moves out, turned a little one
+ * way and then the other, and follows the particles. */
 static void show(void)
 {
 	uint32_t t = cam_clock * 41;                           /* turns of a second, Q16 */
-	int cx = (GW << 7) + ((5 * isin16(t / 11)) >> 2);      /* looks at: cells, Q8 */
-	int cy = (GH << 7) + ((3 * isin16(t / 7)) >> 2);
-	int zoom = 180 + ((52 * isin16(16384 + t / 9)) >> 10); /* cells an LED, Q8: starts far away */
-	uint32_t turn = (uint32_t)(isin16(t / 13) * 4);        /* up to 22 degrees */
+	/* how far out the camera is, 0..1024: close and still while the name is
+	 * read and until the particles have reached it (1.2 s after they set
+	 * off), then moving out a little over two seconds */
+	int since = hit_at ? (int)(age - hit_at) : 0;
+	int out = since >= 11200 ? 1024 : since * 1024 / 11200;
+	out = out * (2048 - out) / 1024;                       /* fast at first, slowing */
+	int cx = cam[0], cy = cam[1];                          /* looks at: cells, Q8 */
+	int zoom = 200 + (135 * out >> 10);                    /* cells an LED, Q8: close at first, the letters large */
+	uint32_t turn = (uint32_t)(since * 3 / 8 + (isin16(t / 17) * out >> 10)); /* slowly round, 4 degrees a second */
 	int ax = (zoom * isin16(turn + 16384)) >> 10;          /* one LED to the right, in cells Q8 */
 	int ay = (zoom * isin16(turn)) >> 10;
-
-	/* the LED the particle is seen on: the camera's turn and distance undone */
-	int dx = part[0] - cx, dy = part[1] - cy, z2 = (zoom * zoom) >> 8;
-	int px = ((dx * ax + dy * ay) / z2 + (LED_COLS << 7)) >> 8;
-	int py = ((dy * ax - dx * ay) / z2 + (LED_ROWS << 7)) >> 8;
 
 	memset(gray_back, 0, sizeof(gray_back));
 	for (int y = 0; y < LED_ROWS; y++) {
 		int ry = 2 * y - (LED_ROWS - 1);                   /* from the middle of the panel, in half LEDs */
+		int rx = -(LED_COLS - 1);
+		/* where the first LED of the row looks (a cell's middle is at .5);
+		 * each next one looks a step (ax, ay) further */
+		int px = wrap_any(cx + (rx * ax - ry * ay) / 2 - 128, PW << 8);     /* in the particles' space */
+		int py = wrap_any(cy + (rx * ay + ry * ax) / 2 - 128, PH << 8);
+		int gx = px % (GW << 8), gy = py % (GH << 8);                       /* on the sheet */
 		for (int x = 0; x < LED_COLS; x++) {
-			int rx = 2 * x - (LED_COLS - 1);
-			int gx = cx + (rx * ax - ry * ay) / 2;         /* where this LED looks */
-			int gy = cy + (rx * ay + ry * ax) / 2;
-			int v = ink_look[ink_at(gx, gy)];
-			if (x == px && y == py)                        /* the particle: one LED, full on */
-				v = 255;
+			int i = gx >> 8, j = gy >> 8, fx = gx & 255, fy = gy & 255;
+			const uint8_t *r0 = ink_row(j), *r1 = ink_row(j + 1 < GH ? j + 1 : 0);
+			int i1 = i + 1 < GW ? i + 1 : 0;
+			int v = 0;                                     /* the sheet is shown once: round it is nothing */
+			if (px >= (GW << 8) - 128 && px < (2 * GW << 8) - 128 && py >= (GH << 8) - 128 && py < (2 * GH << 8) - 128)
+				v = ink_look[((r0[i] * (256 - fx) + r0[i1] * fx) * (256 - fy)
+				            + (r1[i] * (256 - fx) + r1[i1] * fx) * fy) >> 16];
 			int level = (v * v + 127) / 255;               /* as seen -> light */
-			for (int k = 0; k < 8; k++)
-				if (level & (1 << k)) gray_back[k][x] |= (uint16_t)(1u << y);
+			for (int k = 0; level; k++, level >>= 1)
+				if (level & 1) gray_back[k][x] |= (uint16_t)(1u << y);
+			gx += ax; if (gx >= GW << 8) gx -= GW << 8; else if (gx < 0) gx += GW << 8;
+			gy += ay; if (gy >= GH << 8) gy -= GH << 8; else if (gy < 0) gy += GH << 8;
+			px += ax; if (px >= PW << 8) px -= PW << 8; else if (px < 0) px += PW << 8;
+			py += ay; if (py >= PH << 8) py -= PH << 8; else if (py < 0) py += PH << 8;
 		}
+	}
+	/* the particles: each on the one LED that looks at it */
+	int z2 = ax * ax + ay * ay;
+	for (int k = 0; k < NPART && age >= HOLD_TICKS && z2; k++) {
+		int dx = short_way(part[k][0] - cx, PW << 8), dy = short_way(part[k][1] - cy, PH << 8);
+		int x2 = (dx * ax + dy * ay) * 2 + LED_COLS * z2, y2 = (dy * ax - dx * ay) * 2 + LED_ROWS * z2;
+		if (x2 < 0 || y2 < 0)
+			continue;
+		int x = x2 / (2 * z2), y = y2 / (2 * z2);
+		if (x >= LED_COLS || y >= LED_ROWS)
+			continue;
+		int v = 195 + 15 * weight[k];                      /* the heavier, the brighter */
+		int level = (v * v + 127) / 255;
+		for (int b = 0; b < 8; b++)
+			gray_back[b][x] = (uint16_t)((gray_back[b][x] & ~(1u << y)) | ((level >> b & 1u) << y));
 	}
 	gray_publish();
 }
@@ -333,22 +560,48 @@ static void fluid_frame(void)
 		dt = 160;
 	age += dt;
 	cam_clock += dt;
-	if (age >= STIR_TICKS + FADE_TICKS) {
+	if (age >= STIR_TICKS + FADE_TICKS)
 		write_name();
-		particle(0, part);
-	}
 	memcpy(part_was, part, sizeof(part));
-	particle(age, part);
+	birds_fly(age, dt);
 	if (age >= STIR_TICKS) {                               /* what is left goes dark */
-		for (int y = 0; y < GH; y++)
+		for (int y = 0; y < GH; y++) {
+			uint8_t *row = ink_row(y);
 			for (int x = 0; x < GW; x++)
-				ink[y][x] = (uint8_t)(ink[y][x] * 7 / 8);
+				row[x] = (uint8_t)(row[x] * 7 / 8);
+		}
 	}
-	if (part[1] != part_was[1])                            /* (it is still when it is away) */
-		push(part, part_was);
-	keep_spinning();
-	project();
-	advect_velocity();
+	if (age >= HOLD_TICKS)
+		for (int i = 0; i < NPART; i++)
+			push(part[i], part_was[i], weight[i]);
+#ifdef FLUID_TIMING
+	{
+		static uint32_t acc[5], n;
+		uint32_t t0 = RTC_GetCycle32k(), t1;
+		find_active();
+		if (any_active) { keep_spinning();   t1 = RTC_GetCycle32k(); acc[0] += t1 - t0; t0 = t1;
+		project();         t1 = RTC_GetCycle32k(); acc[1] += t1 - t0; t0 = t1;
+		advect_velocity(); t1 = RTC_GetCycle32k(); acc[2] += t1 - t0; t0 = t1; }
+		advect_ink();      t1 = RTC_GetCycle32k(); acc[3] += t1 - t0; t0 = t1;
+		show();            t1 = RTC_GetCycle32k(); acc[4] += t1 - t0;
+		if (++n == 8) {
+			char msg[64];
+			int len = snprintf(msg, sizeof(msg), "T spin=%lu proj=%lu adv=%lu ink=%lu show=%lu\r\n",
+					(unsigned long)(acc[0] * 30 / 8), (unsigned long)(acc[1] * 30 / 8), (unsigned long)(acc[2] * 30 / 8),
+					(unsigned long)(acc[3] * 30 / 8), (unsigned long)(acc[4] * 30 / 8));
+			cdc_tx_poll((uint8_t *)msg, len, 2);
+			memset(acc, 0, sizeof(acc)); n = 0;
+		}
+		return;
+	}
+#endif
+	find_active();
+	if (any_active) {
+		if (frame_no & 1)                                  /* every other step, twice as hard */
+			keep_spinning();
+		project();
+		advect_velocity();
+	}
 	advect_ink();
 	show();
 }
@@ -363,11 +616,13 @@ static void fluid_exit(void)
 
 void fluid_start(void)
 {
-	if (!written) {                                        /* the very first time */
-		write_name();
-		particle(0, part);
-		written = 1;
-	}
+	/* Life's board is borrowed (and so is no longer Life's when Fluid
+	 * comes back to it: the name is written afresh every time). */
+	uint8_t *lent = life_lend_grid();
+	vel = (int8_t *)lent;
+	ink_lent = lent + 2 * VN;
+	write_name();
+	written = 1;
 	last_clock = TMOS_GetSystemClock();
 	gray_on();
 	show();

@@ -56,6 +56,7 @@ extern uint16_t gray_back[8][LED_COLS];
 void gray_on(void);
 void gray_off(void);
 void gray_publish(void);
+void *life_lend_grid(void);
 void gray_cal(const uint8_t *p);
 void gray_fill(const uint8_t *p);
 

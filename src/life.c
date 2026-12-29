@@ -14,7 +14,7 @@
  *
  *   KEY1 short : new random colony
  *   KEY1 long  : brightness test screen (15 bars) on / off
- *   KEY2 short : switch to March
+ *   KEY2 short : switch to Teapot
  *   KEY2 long  : back to the menu
  *
  * STATIC_TEST: the grid holds a fixed test pattern (border, X, corner block)
@@ -64,12 +64,14 @@
 #define Q             10
 #define ONE           (1 << Q)                   /* 1.0 in Q10                */
 #define FOCAL         (40 * ONE)                 /* pinhole focal length      */
-#define DIST_MID      (56 * ONE)                 /* camera distance: middle   */
-#define DIST_AMP      (24 * ONE)                 /* ... plus/minus this       */
-#define ELEV_TILT     46                         /* ~65 deg above the plane   */
+#define DIST_MID      (88 * ONE)                 /* camera distance: middle   */
+#define DIST_AMP      (32 * ONE)                 /* ... plus/minus this       */
+#define ELEV_TILT     30                         /* in orbit the camera is ~42 deg above the plane ... */
+#define LOOK_TILT     24                         /* ... and looks ~34 deg down: a little past the middle of
+                                                    the grid, but never up to the horizon */
 #define ELEV_TOP      64                         /* 90 deg: straight down     */
 #define GRID_STEP     16                         /* floor line every 16 cells */
-#define GRID_DUTY     3                          /* line brightness, of 63    */
+#define GRID_DUTY     0                          /* line brightness, of 63: none (it was 3) */
 #define T_MAX         (8 * ONE)                  /* ignore hits farther than this */
 
 extern void return_to_menu(void);
@@ -316,12 +318,16 @@ static void render(void)
 	uint32_t az = (uint32_t)(((uint64_t)orbit_q10 << 6) / ORBIT_FRAMES);
 	D = FOCAL + (int)(((int64_t)(D - FOCAL) * out) >> 10);
 	uint32_t elev = topdown ? 16384 : 16384 - (uint32_t)(((16384 - ELEV_TILT * 256) * out) >> 10);
+	uint32_t look = topdown ? 16384 : 16384 - (uint32_t)(((16384 - LOOK_TILT * 256) * out) >> 10);
 	int ce = icos16(elev), se = isin16(elev);
 	int sa = isin16(az), ca = icos16(az);
 
-	/* Camera position C = D * (ce*sa, ce*ca, se); forward f = -C/|C|. */
+	/* Camera position C = D * (ce*sa, ce*ca, se). It looks towards the
+	 * grid centre's side, but less steeply down than the centre lies:
+	 * forward f = -(cl*sa, cl*ca, sl). */
 	int cs = (ce * sa) >> Q, cc = (ce * ca) >> Q;
-	int fx = -cs, fy = -cc, fz = -se;
+	int cl = icos16(look), sl = isin16(look);
+	int fx = -((cl * sa) >> Q), fy = -((cl * ca) >> Q), fz = -sl;
 	int Cx = ((D >> 4) * cs) >> (Q - 4);
 	int Cy = ((D >> 4) * cc) >> (Q - 4);
 	int Cz = ((D >> 4) * se) >> (Q - 4);
@@ -330,9 +336,9 @@ static void render(void)
 	 * quarter turn about the vertical), so the horizon does not roll while
 	 * orbiting; "down" = right x f completes the camera matrix. */
 	int rx = ca, ry = -sa;
-	int ux = (sa * se) >> Q;
-	int uy = (ca * se) >> Q;
-	int uz = -ce;
+	int ux = (sa * sl) >> Q;
+	int uy = (ca * sl) >> Q;
+	int uz = -cl;
 
 	const int cx = (LED_COLS - 1) * (ONE / 2);        /* screen centre             */
 	const int cy = (LED_ROWS - 1) * (ONE / 2);
@@ -404,10 +410,33 @@ publish:
 
 /* ---- brightness display, shared with march.c ---------------------------- */
 
+/* In the reel one effect does not cut to the next: the last 0.4 s of each
+ * go down to black and the first 0.4 s of the next come up out of it. This
+ * is how bright the panel is to be right now, 0..256 (of the light). */
+#define SHOW_FADE 640                      /* ticks of 1/1600 s */
+static uint8_t  show_on;
+static uint32_t show_deadline, show_began;
+
+static int show_fade(void)
+{
+	if (!show_on)
+		return 256;
+	uint32_t now = TMOS_GetSystemClock();
+	int32_t in = (int32_t)(now - show_began), left = (int32_t)(show_deadline - now);
+	int f = in < left ? in : left;
+	if (f >= SHOW_FADE)
+		return 256;
+	if (f < 0)
+		f = 0;
+	f = f * 256 / SHOW_FADE;
+	return f * f >> 8;                     /* the eye wants it slow at the dark end */
+}
+
 /* Show the frame drawn in gray_back: work out the port settings and on-time
  * for every period of every double column. */
 void gray_publish(void)
 {
+	int fade = show_fade();
 	for (int k = 0; k < 8; k++) {
 		for (int d = 0; d < LED_COLS / 2; d++) {
 			uint16_t c1 = gray_back[k][2 * d], c2 = gray_back[k][2 * d + 1];
@@ -422,6 +451,10 @@ void gray_publish(void)
 			int n = __builtin_popcount(c1) + __builtin_popcount(c2);
 			if (n) {
 				it = gray_cal_it[n - 1][k];
+				if (fade < 256) {                  /* dimmer: every period shorter */
+					int t = (it & 0x7fff) * fade >> 8;
+					it = t < 3 ? 0 : (uint16_t)((it & 0x8000) | t);
+				}
 				led_dcol_masks(d, c1, c2, m);
 			}
 			PFIC_DisableIRQ(TMR0_IRQn);
@@ -520,9 +553,9 @@ static void life_exit(void)
 static void show_life(void) { life_start(NULL); }
 static void (*const show_list[])(void) = {
 	fluid_start,
-	show_life, march_start, roto_start, swarm_start,       /* (Road is left out) */
-	gasket_start, sponge_start, ship_start, skim_start, bulb_start,
-	mandel_start,
+	roto_start, show_life, march_start, swarm_start,       /* (Road, Sponge, Skim, Bulb and Julia are left out) */
+	gasket_start, mandel_start, ship_start,
+	link_start,
 };
 #define SHOW_COUNT ((int)(sizeof(show_list) / sizeof(show_list[0])))
 static uint8_t  show_on;
@@ -547,23 +580,38 @@ static void show_off(void)
 	poweroff();
 }
 
+/* For working on a few of them: the USB command "reel" followed by one
+ * byte for each wanted (its place in the list above, from 0) makes the
+ * reel play only those, in that order; "reel" alone gives all again. */
+volatile uint8_t show_pick[16], show_picks;
+static uint8_t show_pos;
+
 static void show_next(void)
 {
 	fx_stop();
 	tmos_stop_task(life_taskid, EVT_TICK);
-	show_idx = (show_idx + 1) % SHOW_COUNT;
-	uint32_t turn = 4800 + rand() % 8001;              /* 3 to 8 s */
-	/* Mandel gets that long at each of its places: one whole tour. */
-	if (show_list[show_idx] == mandel_start)
+	if (show_picks) {
+		show_pos = (uint8_t)((show_pos + 1) % show_picks);
+		show_idx = show_pick[show_pos] % SHOW_COUNT;
+	} else
+		show_idx = (show_idx + 1) % SHOW_COUNT;
+	/* Every one has its fixed time, in seconds. Fluid starts afresh every
+	 * time (its memory is Life's too) and is cut before the name comes
+	 * back; Julia, Picture and Link are over when their time is up; Mandel gets
+	 * its time at each of its four places; the others carry on from where
+	 * they were. */
+	void (*now)(void) = show_list[show_idx];
+	uint32_t turn = (now == fluid_start ? 8 : now == show_life ? 9 : now == march_start ? 6
+	               : now == swarm_start ? 8 : now == gasket_start ? 6 : now == ship_start ? 9
+	               : now == mandel_start ? 6 : now == julia_start ? 12 : 6) * 1600u;
+	if (now == mandel_start)
 		turn *= (uint32_t)mandel_tour(turn);
-	/* Fluid starts afresh every time (its memory is Life's too) and gets
-	 * one whole round: the name, the stirring, the name coming back. */
-	if (show_list[show_idx] == fluid_start)
-		turn = 12 * 1600;
-	/* Life gets three turns' worth, to show its flight out. */
-	if (show_list[show_idx] == show_life)
-		turn *= 3;
-	show_deadline = TMOS_GetSystemClock() + turn;
+	if (now == roto_start)
+		turn = roto_tour_ticks();                      /* 9 s: its tour once, up to the rest on the eye */
+	if (now == link_start)
+		turn = link_pass_ticks();                      /* 11 s: it rolls by once */
+	show_began = TMOS_GetSystemClock();
+	show_deadline = show_began + turn;
 	show_list[show_idx]();
 	btn_onLongPress(KEY1, show_off);       /* in place of that one's own use of it */
 }

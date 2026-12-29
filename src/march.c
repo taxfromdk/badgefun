@@ -1,4 +1,5 @@
-/* March: a spinning teapot (or cube), raymarched, lit by a single light.
+/* Teapot (it was called March: the file and its functions still are): a
+ * spinning teapot (or cube), raymarched, lit by a single light.
  *
  * The shape is described by a distance function: for any point in space, how
  * far it is to the surface. For every LED a ray is cast from the camera,
@@ -37,12 +38,12 @@
 #define MAX_STEPS     20
 #define TURN_TICKS    8000                 /* 5 s a turn (system ticks of 625 us) */
 #define AMBIENT       4                    /* brightness of an unlit surface, of 63 */
-#define WIRE_DIST     ((F12 * 11) / 4)     /* line teapot: middle camera distance, close up */
-#define WIRE_DIST_AMP ((F12 * 3) / 4)      /* ... moving in and out by this much */
+#define WIRE_DIST     ((F12 * 29) / 10)    /* line teapot: middle camera distance, close up */
+#define WIRE_DIST_AMP ((F12 * 6) / 10)     /* ... moving in and out by this much: 2.3 to 3.5 */
 #define TILT_AMP      5000                 /* camera swings above / below by ~27 deg */
 #define DOLLY_TICKS   8500                 /* in/out cycle: 5.3 s            */
 #define TILT_TICKS    13000                /* up/down cycle: 8.1 s           */
-#define ROLL_TICKS    8000                 /* the camera turns about its axis once in 5 s */
+#define ROLL_TICKS    8000                 /* the camera leans to and fro about its axis in 5 s */
 #define WIRE_SHIFT    600                  /* moves the pot down so it is centred */
 #define WIRE_NEAR     20                   /* line brightness at the front, of 63 */
 #define WIRE_FAR      2                    /* ... and at the back            */
@@ -376,7 +377,10 @@ static void march_frame(void)
 		ph_dolly += dt / DOLLY_TICKS;
 		ph_tilt  += dt / TILT_TICKS;
 		ph_roll  += dt / ROLL_TICKS;
-		roll_s = isin16(ph_roll); roll_c = isin16(ph_roll + 16384);
+		/* it leans to one side and the other, 40 degrees at most: the
+		 * teapot is never seen upside down */
+		uint32_t lean = (uint32_t)(isin16(ph_roll) * 7);
+		roll_s = isin16(lean); roll_c = isin16(lean + 16384);
 	}
 	last_clock = now;
 	render();

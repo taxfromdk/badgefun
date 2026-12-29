@@ -197,6 +197,15 @@ static uint8_t cal_args[18];
 
 static void usb_rx(uint8_t *buf, uint16_t len)
 {
+	if (len >= 4 && memcmp(buf, "reel", 4) == 0) {      /* see show_next() in life.c */
+		extern volatile uint8_t show_pick[16], show_picks;
+		int n = len - 4 > 16 ? 16 : (int)len - 4;
+		show_picks = 0;
+		for (int i = 0; i < n; i++)
+			show_pick[i] = buf[4 + i];
+		show_picks = (uint8_t)n;
+		return;
+	}
 	if (len >= 4 && memcmp(buf, "gdmp", 4) == 0) {      /* see gray_dump() in life.c */
 		extern volatile uint8_t gray_dump_request;
 		gray_dump_request = 1;

@@ -36,15 +36,15 @@ static void gasket_frame(void)
 	uint32_t now = TMOS_GetSystemClock();
 	uint32_t dt = paused ? 0 : now - last_clock;
 	last_clock = now;
-	static const uint16_t wave_ticks[4] = { 19680, 12320, 28640, 15520 };  /* 12.3, 7.7, 17.9, 9.7 s */
+	static const uint16_t wave_ticks[4] = { 14400, 8960, 20800, 11200 };   /* 9, 5.6, 13, 7 s */
 	for (int k = 0; k < 4; k++)
 		ph[k] += (dt << 16) / wave_ticks[k];
-	drift += dt * 640;                     /* 6 cells a second along u, 3 along v */
+	drift += dt * 1600;                    /* 16 cells a second along u, 8 along v */
 	/* turning: steady, but faster and slower in waves */
 	ang += ((dt << 16) / TURN_TICKS) * (uint32_t)(1024 + ((700 * isin16(ph[3])) >> 10)) >> 10;
 
-	/* Size: from about 1 to 6 cells per LED (log2: 0 to 2.6). */
-	int lz = 1300 + ((1100 * isin16(ph[0]) + 250 * isin16(ph[1])) >> 10);  /* Q10 */
+	/* Size: from about 1 to 3.6 cells per LED (log2: 0 to 1.85). */
+	int lz = 950 + ((750 * isin16(ph[0]) + 195 * isin16(ph[1])) >> 10);    /* Q10 */
 	int I = lz >> 10, f = lz & 1023;
 	int p = 256 + ((f * 672 + ((f * f) >> 10) * 352) >> 12);   /* 256 * 2^f */
 	int sh = 10 + I;                       /* holes of 2..4 LEDs and up      */
@@ -52,8 +52,8 @@ static void gasket_frame(void)
 	if (fade > 255) fade = 255;
 
 	/* the centre drifts steadily and loops around on top of that (cells, Q8) */
-	int cu = (int)(drift >> 8) + ((40 * isin16(ph[2]) + 22 * isin16(ph[1])) >> 2);
-	int cv = (int)(drift >> 9) + ((40 * isin16(ph[3] + 16384) + 22 * isin16(ph[0])) >> 2);
+	int cu = (int)(drift >> 8) + ((90 * isin16(ph[2]) + 50 * isin16(ph[1])) >> 2);
+	int cv = (int)(drift >> 9) + ((90 * isin16(ph[3] + 16384) + 50 * isin16(ph[0])) >> 2);
 
 	int s = isin16(ang), c = isin16(ang + 16384);              /* Q10 */
 

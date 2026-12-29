@@ -39,7 +39,7 @@
  * written afresh.
  *
  *   KEY1 short : write the name afresh
- *   KEY2 short : the next effect (Mandel)
+ *   KEY2 short : the next effect (Link)
  *   KEY2 long  : the menu
  */
 /* (the rest of the firmware is built for size; this needs speed) */
@@ -110,6 +110,7 @@ static uint16_t heading[NPART];            /* where each is flying: turns, Q16 *
 /* How heavy each is: a heavy one drags more water along and is harder to
  * turn; the camera follows the heaviest. */
 static const uint8_t weight[NPART] = { 4, 3, 1 };
+static uint16_t swing[NPART][2];           /* where in its two rhythms each one's swinging starts */
 /* The middle of the sheet that is shown, the middle one of the particles'
  * space (Q8): where the letters are and where the camera looks at first.
  * Later it follows the particles. */
@@ -203,7 +204,26 @@ static void write_name(void)
 static void birds_start(void)
 {
 	static uint32_t turn;
-	turn += TMOS_GetSystemClock() * 2654435761u;       /* another way in every time */
+	/* Another way in every time: the whole formation is turned by a random
+	 * angle, and each one's swinging starts at a random point of its
+	 * rhythm, so that no two rounds go the same way. */
+	turn = (turn + TMOS_GetSystemClock()) * 2654435761u + (uint32_t)rand() * 40503u + RTC_GetCycle32k();
+	for (int i = 0; i < NPART; i++) {
+		swing[i][0] = (uint16_t)(rand() * 7 + (turn >> (3 + i)));
+		swing[i][1] = (uint16_t)(rand() * 13 + (turn >> (7 + i)));
+	}
+	/* But the very first round after switching on is always the same one,
+	 * a particularly good one: what the earlier way of choosing gave at
+	 * that moment (the clock then stands at 16). */
+	static uint8_t begun;
+	if (!begun) {
+		begun = 1;
+		turn = 16u * 2654435761u;
+		for (int i = 0; i < NPART; i++) {
+			swing[i][0] = (uint16_t)(i * 20000);
+			swing[i][1] = (uint16_t)(i * 9000);
+		}
+	}
 	nparts = 1 + (int)((turn >> 9) % 3);               /* one, two or three of them */
 	for (int i = 0; i < nparts; i++) {
 		/* out of sight, a third of the way round from the last, give or take;
@@ -230,8 +250,8 @@ static void birds_fly(uint32_t ticks, uint32_t dt)
 		/* how hard it banks, in turns a second Q10: nothing most of the
 		 * time, hard for a moment (the fifth power of a slow swing, and
 		 * the cube of another) */
-		int a = isin16(t * 10 / pace[i][0] + (uint32_t)i * 20000);
-		int b = isin16(t * 10 / pace[i][1] + (uint32_t)i * 9000);
+		int a = isin16(t * 10 / pace[i][0] + swing[i][0]);
+		int b = isin16(t * 10 / pace[i][1] + swing[i][1]);
 		int a5 = ((((a * a) >> 10) * ((a * a) >> 10)) >> 10) * a >> 10;
 		int b3 = ((b * b) >> 10) * b >> 10;
 		int bank = a5 + (b3 >> 1);                 /* up to 1.5 turns a second */
@@ -631,7 +651,7 @@ static void fluid_frame(void)
 	show();
 }
 
-static void to_next(void) { fx_stop(); mandel_start(); }
+static void to_next(void) { fx_stop(); link_start(); }
 static void fluid_exit(void)
 {
 	fx_stop();

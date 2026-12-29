@@ -116,7 +116,9 @@ src/ship.c \
 src/skim.c \
 src/bulb.c \
 src/mandel.c \
+src/julia.c \
 src/fluid.c \
+src/link.c \
 
 # Optional file that is not part of the repository (see tools/badgefun):
 #  src/roto_tex.h   your own picture for the Roto effect

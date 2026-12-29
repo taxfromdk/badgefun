@@ -262,15 +262,16 @@ static void sponge_frame(void)
 	}
 
 	memset(gray_back, 0, sizeof(gray_back));
-	/* the light flies ahead of us down the tunnel, weaving a little */
+	/* the light flies well ahead of us down the tunnel, weaving a little:
+	 * as if we were chasing it */
 	struct sponge_view vw;
 	memset(&vw, 0, sizeof(vw));
 	vw.pos[0] = cx; vw.pos[1] = cy; vw.pos[2] = travel;
 	for (int i = 0; i < 3; i++) { vw.fwd[i] = fwd[i]; vw.right[i] = right[i]; vw.up[i] = up[i]; }
 	vw.light[0].pos[0] = 32768 + ((3000 * isin16(ph[1] + 20000)) >> 10);
 	vw.light[0].pos[1] = 32768 + ((3000 * isin16(ph[3] + 9000)) >> 10);
-	vw.light[0].pos[2] = travel + 36000 + ((9000 * isin16(ph[2])) >> 10);
-	vw.light[0].power = 256; vw.light[0].reach2 = 90000; vw.light[0].ambient = 30;
+	vw.light[0].pos[2] = travel + 60000 + ((12000 * isin16(ph[2])) >> 10);
+	vw.light[0].power = 256; vw.light[0].reach2 = 140000; vw.light[0].ambient = 30;
 	sponge_render(&vw);
 	gray_publish();
 }

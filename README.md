@@ -22,17 +22,19 @@ switched on.
 |---|---|
 | Fluid | "TAX" written in ink on a sheet of water (Jos Stam's fluid solver). One to three bright particles fly in like fighter jets and stir it away; when the first one hits, the camera floats up and rolls a little. At the end the name grows back and the camera comes down. The letters are in the font of FOSSASIA's Badge Magic app, widened (`tools/badgefun/font.json`, Apache 2.0, by way of [xecaz/badge.magic.xecaz](https://github.com/xecaz/badge.magic.xecaz)). |
 | Life | Conway's Game of Life on a 128 × 64 grid. Opens flat, one cell per LED, then the camera tilts and flies out into an orbit. |
-| March | The Utah teapot in lines, spinning, with the camera rolling. Also a solid, raymarched teapot and a cube. |
+| Teapot | The Utah teapot in lines, spinning, with the camera leaning to and fro. Also a solid, raymarched teapot and a cube. (Called March before; the code still is.) |
 | Road | A fast ride down a corridor with text on both walls. |
-| Roto | A picture tiled without end, with the view sliding, turning and zooming over it. |
+| Picture | A picture of your own: the view travels from its bottom up to the eyes, then goes in on one point until that fills the panel. (Called Roto before; the code still is.) |
 | Swarm | A small formation shooter seen from above with a drifting camera. Plays itself until you take over. |
 | Gasket | Sierpinski triangles covering a plane, with a roaming camera. |
 | Sponge | A flight through the tunnels of an endless Menger sponge, raymarched, lit by one light flying ahead. |
 | Ship | The same sponge from a ship that weaves, rolls and fires pairs of lights that bounce off the walls. |
 | Skim | A flight low over a single Menger cube. Shots fall toward it and bounce. |
 | Bulb | The same over a ball cut from a Menger sponge that slowly warps. |
-| Mandel | Dives into four places of the Mandelbrot set, spinning. |
-| Show | The reel: all of the above except Road, in this order. Fluid plays one whole round of 12 seconds; the others get 3 to 8 seconds each (Life three times that, Mandel one tour of its four places) and pick up where they left off. |
+| Mandel | Dives into two places of the Mandelbrot set, spinning. |
+| Julia | Julia sets, turning slowly: from the plain disc of c = 0 the parameter glides to two well known values (Douady's rabbit, then strings of swirls that fill the panel's width) and back, in twelve seconds. |
+| Link | The address of this repository rolling by, right to left. |
+| Show | The reel: all of the above except Road, Sponge, Skim, Bulb and Julia, each for a fixed time, in this order: Fluid 8 seconds (the name and the stirring), Picture 9 (its tour once), Life 9, Teapot 6, Swarm 8, Gasket 6, Mandel 12 (6 at each of its two places), Ship 9, Link 11 (one pass): 78 seconds in all. Each fades out and the next in. All but Fluid, Picture and Link pick up where they left off. |
 | Cal | Three test screens for judging the grey levels. |
 
 The badge starts in **Show**. All of it is fixed-point arithmetic on a
@@ -50,9 +52,9 @@ whichever scene is playing:
 | Scene | KEY1 tap |
 |---|---|
 | Life | new random colony |
-| March | stop / continue the spinning |
+| Teapot | stop / continue the spinning |
 | Road | change speed (fast, faster, slow) |
-| Roto | switch between the wandering view and steady turning and zooming |
+| Picture | switch between the tour and the picture tiled without end, turning and zooming |
 | Swarm | take over the ship: it glides sideways and each tap turns it round |
 | Gasket | stop / continue |
 | Sponge | stop / continue |
@@ -60,13 +62,15 @@ whichever scene is playing:
 | Skim | fire a pair of shots |
 | Bulb | fire a pair of shots |
 | Mandel | on to the next place |
+| Julia | from the disc again |
 | Fluid | write the name afresh |
+| Link | from the start again |
 
 The other presses:
 
 | Press | What it does |
 |---|---|
-| KEY1 hold | In the reel: **off**. The panel goes dark and the badge switches off when you let go; KEY1 wakes it. In a scene started from the menu it keeps its own meaning where it has one: Life shows the brightness test bars, March steps through line teapot, solid teapot and cube. |
+| KEY1 hold | In the reel: **off**. The panel goes dark and the badge switches off when you let go; KEY1 wakes it. In a scene started from the menu it keeps its own meaning where it has one: Life shows the brightness test bars, Teapot steps through line teapot, solid teapot and cube. |
 | KEY2 tap | jumps to another scene |
 | KEY2 hold 0.5 s | back to the menu |
 | KEY2 hold 2 s | bootloader, for flashing |
@@ -133,7 +137,7 @@ that says yes, and jumps into it. The code is in `src/main.c`
   flash fails midway, the badge stays dark until `wchisp reset` or until USB
   is unplugged for a moment.
 
-## Your own picture in Roto
+## Your own picture for Picture
 
 The repository ships a test pattern. To use a picture of your own:
 
@@ -143,7 +147,7 @@ python3 tools/badgefun/make_texture.py photo.jpg --focus 0.6,0.57
 ```
 
 This writes `src/roto_tex.h`, which git ignores. `--focus` is the point the
-view turns around, as fractions of the width and height.
+view goes in on at the end of its tour, as fractions of the width and height.
 
 ## How the display works
 

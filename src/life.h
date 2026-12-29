@@ -15,6 +15,7 @@ void road_start(void);
 
 void roto_init(void);
 void roto_start(void);
+uint32_t roto_tour_ticks(void);
 
 void cal_start(void);
 void swarm_start(void);
@@ -25,6 +26,9 @@ void skim_start(void);
 void bulb_start(void);
 void mandel_start(void);
 void fluid_start(void);
+void link_start(void);
+void julia_start(void);
+uint32_t link_pass_ticks(void);
 int  mandel_tour(uint32_t ticks);
 void show_start(void);
 void show_stop(void);
@@ -60,7 +64,7 @@ void *life_lend_grid(void);
 void gray_cal(const uint8_t *p);
 void gray_fill(const uint8_t *p);
 
-/* One shared timer task for March, Road and Roto (the system only has room
+/* One shared timer task for Teapot, Road, Picture and the later ones (the system only has room
  * for a few tasks): call frame() every ms milliseconds until fx_stop(). */
 void fx_start(void (*frame)(void), int ms);
 void fx_stop(void);

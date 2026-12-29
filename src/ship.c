@@ -72,18 +72,23 @@ static struct {
 	int      bounces;
 	int      power;
 } shots[SHOTS];
-static int      next_shot = 2400;
+static int      next_shot = 800;
 static int      pair_wait, pair_speed, pair_lift, pair_side;   /* the pair being fired */
 static volatile uint8_t fire_request;
 
 /* Coming up to a crossing: carry on, or turn into a side tunnel? */
 static void choose_turn(void)
 {
-	int r = rand() % 20;
+	static uint8_t just_turned;
+	int r = (rand() >> 4) % 6;                         /* a die: */
 	decided = 1;
 	will_turn = 0;
-	if (r < 7) return;                                 /* straight on */
-	const int *side = r < 17 ? R : U;                  /* mostly left / right */
+	if (just_turned || r < 4) {                        /* 1 to 4: straight on - and always after a turn */
+		just_turned = 0;
+		return;
+	}
+	just_turned = 1;
+	const int *side = r < 5 ? R : U;                   /* 5: left or right; 6: up or down */
 	int sign = (rand() & 1) ? 1 : -1;
 	for (int i = 0; i < 3; i++) {
 		N[i] = sign * side[i];
@@ -241,9 +246,9 @@ static void ship_frame(void)
 		}
 		fire_request = 0;
 		int r = rand() % 100;
-		next_shot = r < 30 ? 400 + rand() % 600        /* 0.25 to 0.6 s */
-		          : r < 70 ? 1200 + rand() % 3000      /* 0.75 to 2.6 s */
-		          :          4000 + rand() % 5600;     /* 2.5 to 6 s    */
+		next_shot = r < 45 ? 400 + rand() % 600        /* 0.25 to 0.6 s */
+		          : r < 90 ? 1000 + rand() % 1400      /* 0.6 to 1.5 s  */
+		          :          2400 + rand() % 2400;     /* 1.5 to 3 s    */
 	}
 	if (pair_wait && !launch) {
 		pair_wait -= (int)dt;

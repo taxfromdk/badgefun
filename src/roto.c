@@ -1,5 +1,8 @@
-/* Roto: a flat picture, tiled without end in both directions, with the view
- * sliding and turning over it (a "rotozoomer").
+/* Picture (it was called Roto: the file and its functions still are): a
+ * flat picture with the view travelling over it, from its bottom up to
+ * the eyes and then in on one of them. A tap on KEY1 gives the older
+ * view instead: the picture tiled without end in both directions, turning
+ * and zooming (a "rotozoomer").
  *
  * For every LED the position in the picture is the view centre plus the LED's
  * offset from the panel centre, turned by the view angle and scaled by the
@@ -8,7 +11,7 @@
  * at four sizes; the two that best match the zoom are blended, each smoothed
  * between its neighbouring dots, so the image neither shimmers nor jumps.
  *
- *   KEY1 short : wandering view / steady turning and zooming
+ *   KEY1 short : the tour / steady turning and zooming
  *   KEY2 short : switch to Life
  *   KEY2 long  : back to the menu
  */
@@ -47,6 +50,14 @@ void return_to_menu(void);
 
 static uint32_t   ang, ph_zoom, ph_sway, pan_q16, last_clock;
 static uint32_t   sweep_q16;
+static uint32_t   seq;                     /* the tour: ticks since it began */
+#define PAN_TICKS     5600                 /* 3.5 s from the bottom up to the eyes */
+#define DIVE_TICKS    5600                 /* 3.5 s in on the eye             */
+#define REST_TICKS    3200                 /* 2 s there                       */
+#define BACK_TICKS    3200                 /* 2 s back out                    */
+#define SEQ_TICKS     (PAN_TICKS + DIVE_TICKS + REST_TICKS + BACK_TICKS)
+#define ZOOM_OUT      512                  /* dots an LED, Q8: 88 dots across the panel */
+#define ZOOM_EYE      110                  /* the eye fills the panel         */
 static uint32_t   spin;                    /* fast turn, wandering mode      */
 static uint32_t   ph[4];                   /* four slow waves of different length */
 static int        running, mode;           /* mode 0: wandering, 1: turning and zooming */
@@ -74,14 +85,34 @@ static void render(void)
 {
 	int zoom = ZOOM_MID + ((ZOOM_AMP * isin16(ph_zoom)) >> 10);    /* Q8 */
 	int s = isin16(ang), c = isin16(ang + 16384);                   /* Q10 */
+	int wu = 0, wv = 0;                                             /* the tour: where the view looks, dots Q8 */
 	if (mode == 0) {
-		/* Wander: the size and a slight tilt both drift on two slow waves
-		 * each, so nothing repeats in an obvious rhythm. Around "picture
-		 * as wide as the panel". */
-		zoom = (128 * 256) / LED_COLS;
-		zoom += (zoom * (5 * isin16(ph[3]) + 3 * isin16(ph[0]))) >> 14;
-		/* ... while the view spins round the focus point, fast. */
-		s = isin16(spin); c = isin16(spin + 16384);
+		/* The tour: far enough out to see most of the picture's width, the
+		 * view travels from its bottom up to the eyes; then it goes in on
+		 * the focus point (one eye) until that fills the panel, rests
+		 * there, and comes back out to the bottom. All of it eased. */
+		int t = (int)(seq % SEQ_TICKS), e;
+		int bottom = (127 - 12) << 8, mid = 64 << 8;
+		int eye_u = (int)(FACE_X << 8), eye_v = (int)(FACE_Y << 8), top = eye_v;   /* the pan ends at the eyes */
+#define EASE(x, n) (e = (x) * 1024 / (n), e = e * e / 1024 * (3 * 1024 - 2 * e) / 1024)
+		if (t < PAN_TICKS) {
+			EASE(t, PAN_TICKS);
+			zoom = ZOOM_OUT; wu = mid; wv = bottom + (top - bottom) * e / 1024;
+		} else if (t < PAN_TICKS + DIVE_TICKS) {
+			EASE(t - PAN_TICKS, DIVE_TICKS);
+			zoom = ZOOM_OUT - (ZOOM_OUT - ZOOM_EYE) * e / 1024;
+			wu = mid + (eye_u - mid) * e / 1024; wv = top + (eye_v - top) * e / 1024;
+		} else if (t < PAN_TICKS + DIVE_TICKS + REST_TICKS) {
+			zoom = ZOOM_EYE; wu = eye_u; wv = eye_v;
+		} else {
+			EASE(t - PAN_TICKS - DIVE_TICKS - REST_TICKS, BACK_TICKS);
+			zoom = ZOOM_EYE + (ZOOM_OUT - ZOOM_EYE) * e / 1024;
+			wu = eye_u + (mid - eye_u) * e / 1024; wv = eye_v + (bottom - eye_v) * e / 1024;
+		}
+#undef EASE
+		/* ... leaning a little to one side and the other, 3 degrees. */
+		uint32_t lean = (uint32_t)((isin16(ph[1]) * 5) >> 3);
+		s = isin16(lean); c = isin16(lean + 16384);
 	}
 
 	/* Step in the picture for one LED to the right / one LED down, Q16. */
@@ -92,10 +123,17 @@ static void render(void)
 	uint32_t cu = pan_q16;
 	uint32_t cv = (uint32_t)((90 * isin16(ph_sway)) << 6);
 	if (mode == 0) {
-		/* The centre circles the picture's focus point on a looping,
-		 * never quite repeating path. */
-		cu = (FACE_X << 16) + (uint32_t)((8 * isin16(ph[0]) + 5 * isin16(ph[1])) << 6);
-		cv = (FACE_Y << 16) + (uint32_t)((8 * isin16(ph[2]) + 5 * isin16(ph[3])) << 6);
+		/* The view stays inside the picture: it is not seen twice. */
+		int ac = c < 0 ? -c : c, as = s < 0 ? -s : s;
+		int hx = (zoom * (LED_COLS * ac + LED_ROWS * as)) >> 19;       /* half the view, dots */
+		int hy = (zoom * (LED_COLS * as + LED_ROWS * ac)) >> 19;
+		int lo_u = (hx + 1) << 8, hi_u = (127 - hx) << 8, lo_v = (hy + 1) << 8, hi_v = (127 - hy) << 8;
+		if (lo_u > hi_u) lo_u = hi_u = 64 << 8;
+		if (lo_v > hi_v) lo_v = hi_v = 64 << 8;
+		wu = wu < lo_u ? lo_u : wu > hi_u ? hi_u : wu;
+		wv = wv < lo_v ? lo_v : wv > hi_v ? hi_v : wv;
+		cu = (uint32_t)wu << 8;
+		cv = (uint32_t)wv << 8;
 	}
 
 	/* Which two picture sizes to blend. */
@@ -142,7 +180,8 @@ static void roto_frame(void)
 		pan_q16 += (dt * PAN_SPEED * 4096) / 100;      /* 65536/1600 */
 		sweep_q16 += (dt * SWEEP_SPEED * 4096) / 100;
 		spin += (dt << 16) / SPIN_TICKS;
-		static const uint16_t wave_ticks[4] = { 8480, 4960, 12320, 6880 }; /* 5.3, 3.1, 7.7, 4.3 s */
+		seq += dt;
+		static const uint16_t wave_ticks[4] = { 17600, 11200, 25600, 14400 }; /* 11, 7, 16, 9 s */
 		for (int k = 0; k < 4; k++)
 			ph[k] += (dt << 16) / wave_ticks[k];
 	}
@@ -162,9 +201,13 @@ static void roto_exit(void)
 
 void roto_init(void) { }
 
+/* For the reel: the tour as far as the rest on the eye. */
+uint32_t roto_tour_ticks(void) { return PAN_TICKS + DIVE_TICKS + REST_TICKS; }
+
 void roto_start(void)
 {
 	running = 1;
+	seq = 0;                               /* the tour begins at the bottom every time */
 	last_clock = TMOS_GetSystemClock();
 	gray_on();
 	render();

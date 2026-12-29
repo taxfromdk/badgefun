@@ -1,18 +1,16 @@
 /* Mandel: an endless zoom into the Mandelbrot set.
  *
- * Four places are visited in order, again and again - eight seconds each, or
+ * Two places are visited in turn, again and again - eight seconds each, or
  * in the show whatever one turn lasts there (3 to 8 s), so that its turn is
  * one whole tour:
- *   Seahorse Valley       -0.75  + 0.1i
- *   Elephant Valley        0.25  + 0.0i
  *   The Needle            -1.75  + 0.0i
  *   Triple Spiral Valley  -0.088 + 0.654i
  * Each visit starts with the whole set in view (3.2 wide), dives in for four
- * seconds at up to 1.68 doublings a second, to about 40 times enlarged, and
+ * seconds at up to 2.24 doublings a second (most of the time speeding up or slowing down), to about 40 times enlarged, and
  * comes back out the same way, easing in and out of every change of speed; at the widest the view is centred on the whole set,
  * so one visit runs into the next without a jump. All the while the view
  * turns about its middle, at a speed that wanders at random between one turn
- * in 2.5 seconds one way and the same the other way.
+ * in 5 seconds one way and the same the other way.
  *
  * The named points themselves lie in plain areas (two just outside the set,
  * two on its smooth edge), where a deep zoom shows an even glow or nothing.
@@ -39,9 +37,11 @@
 
 #define FRAME_MS      2
 #define MAX_STEPS_ADD 120                  /* up to 160 steps at the deepest */
-#define LOG_PER_1600  1720                 /* full zoom speed: 1.68 doublings a second (Q10) */
-#define RAMP          (VISIT_TICKS / 10)   /* time to reach it, or to stop: 0.8 s of an 8 s visit */
-#define FULL_DEPTH    (VISIT_TICKS / 2 - RAMP)     /* 5.4 doublings in an 8 s visit */
+#define LOG_PER_1600  2293                 /* full zoom speed: 2.24 doublings a second (Q10) */
+#define RAMP          (VISIT_TICKS / 5)    /* time to reach it, or to stop: 1.6 s of an 8 s visit.
+                                            * (Of each quarter of a visit, four fifths are speeding
+                                            * up or slowing down: the zoom is nearly one long swing.) */
+#define FULL_DEPTH    (VISIT_TICKS / 2 - RAMP)     /* still 5.4 doublings in an 8 s visit */
 #define SPIN_TICKS    8000                 /* the basic turning speed: once in 5 s */
 #define LOG_START     1718                 /* log2(3.2), Q10                 */
 
@@ -51,8 +51,8 @@ void return_to_menu(void);
 static const struct {
 	int32_t re, im;
 } places[] = {
-	{ Q(-0.747029), Q(0.106686) },         /* Seahorse Valley       */
-	{ Q(0.264057),  Q(-0.002929) },        /* Elephant Valley       */
+	/* (Seahorse Valley, -0.747029 + 0.106686i, and Elephant Valley,
+	 * 0.264057 - 0.002929i, were the first two and have been left out.) */
 	{ Q(-1.757000), Q(-0.016000) },        /* The Needle            */
 	{ Q(-0.051500), Q(0.650743) },         /* Triple Spiral Valley  */
 };
@@ -65,7 +65,7 @@ static uint32_t visit_ticks = 12800;       /* time at each place: 8 s unless the
 #define VISIT_TICKS ((int)visit_ticks)
 static int      place;
 static uint32_t spin;
-static int      spin_rate = 1024, spin_goal = 1024, spin_wait = 3200;   /* 1024: once in 5 s */
+static int      spin_rate = 700, spin_goal = 700, spin_wait = 3200;   /* 1024: once in 5 s */
 
 /* Steps (times 256, with a smooth fraction) until the point escapes, or -1
  * if it has not after `limit` steps. */
@@ -137,7 +137,7 @@ static void mandel_frame(void)
 	int32_t width = p << (16 + I);                                 /* Q26 */
 	int32_t step = width / LED_COLS;
 	/* deeper in, points take longer to escape */
-	int limit = 40 + (MAX_STEPS_ADD * depth) / 5120;   /* 5120: the depth of an 8 s visit */
+	int limit = 40 + (MAX_STEPS_ADD * depth) / FULL_DEPTH;
 
 	/* The middle of the view: the place itself, except that it slides to
 	 * the middle of the whole set as the view widens (by the square of
@@ -155,9 +155,9 @@ static void mandel_frame(void)
 	spin_wait -= (int)dt;
 	if (spin_wait <= 0) {
 		spin_wait = 3200 + rand() % 4800;
-		spin_goal = rand() % 4097 - 2048;              /* Q10: -2 .. +2 */
+		spin_goal = rand() % 2049 - 1024;              /* Q10: -1 .. +1 */
 	}
-	spin_rate += ((spin_goal - spin_rate) * (int)dt) / 1600;       /* over about a second */
+	spin_rate += ((spin_goal - spin_rate) * (int)dt) / 4800;       /* over about three seconds */
 	spin += (uint32_t)(((int)((dt << 16) / SPIN_TICKS) * spin_rate) >> 10);
 	int32_t ax = (int32_t)(((int64_t)(step / 2) * isin16(spin + 16384)) >> 10);
 	int32_t ay = (int32_t)(((int64_t)(step / 2) * isin16(spin)) >> 10);

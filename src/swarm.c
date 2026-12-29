@@ -13,7 +13,7 @@
  * with the aliens and sidesteps bombs).
  *   KEY1 short : take over: the ship glides sideways, each tap turns it round
  *                (hands back after 8 s without a tap)
- *   KEY2 short : switch to Roto
+ *   KEY2 short : switch to Picture
  *   KEY2 long  : back to the menu
  */
 #include "life.h"
@@ -213,22 +213,41 @@ static inline int cell(int x, int y)
 
 static void render(void)
 {
-	/* Seen from straight above, with the field turned so that its depth
-	 * runs along the panel: ship on the left, aliens on the right. The
+	/* Seen from straight above and close by, the ship below and the aliens
+	 * above: only a part of the field is in view at a time. The
 	 * camera drifts on slow waves of different lengths: it follows the ship
 	 * with a lag, sways, leans a little and moves closer and farther. */
-	static int follow = FW * 128;                              /* Q8 */
-	follow += (ship * 256 + 128 - follow) / 12;
 
-	int zoom = 440 + ((150 * isin16(ph[0]) + 70 * isin16(ph[1])) >> 10);   /* cells per LED, Q8 */
-	uint32_t lean = (uint32_t)((1700 * isin16(ph[2]) + 900 * isin16(ph[3])) >> 10);
+	int zoom = 330 + ((60 * isin16(ph[0]) + 30 * isin16(ph[1])) >> 10);    /* cells per LED, Q8: 0.9 to 1.6 */
+	/* turned a quarter: the ship at the bottom, shooting upward */
+	uint32_t lean = 16384u + (uint32_t)((4000 * isin16(ph[2]) + 2000 * isin16(ph[3])) >> 10);
 	int s = isin16(lean), c = isin16(lean + 16384);            /* Q10 */
-	int cam_d = 15 * 256 + ((5 * isin16(ph[1]) + 3 * isin16(ph[2])) >> 2);  /* depth, Q8 */
-	int cam_w = follow + ((4 * isin16(ph[3]) + 3 * isin16(ph[0])) >> 2);    /* width, Q8 */
 
 	/* field step for one LED to the right / one LED down, Q8 */
 	int dd_x = (c * zoom) >> 10, dw_x = (s * zoom) >> 10;
 	int dd_y = -dw_x,            dw_y = dd_x;
+
+	/* The camera floats over the point half way between the ship and the
+	 * middle of the aliens that are left, going after it with a lag and
+	 * swaying a little round it on slow waves. */
+	int sx = 0, sy = 0, n = 0;
+	for (int r = 0; r < ROWS; r++)
+		for (int cidx = 0; cidx < COLS; cidx++)
+			if (alive[r] & (1 << cidx)) {
+				sx += ax + cidx * PITCH_X + 2;
+				sy += ay + r * PITCH_Y + 2;
+				n++;
+			}
+	static int mid_d = 14 * 256, mid_w = FW * 128;             /* Q8 */
+	int want_d = SHIP_Y * 256 + 384, want_w = ship * 256 + 128;
+	if (n) {
+		want_d = (want_d + sy * 256 / n) / 2;
+		want_w = (want_w + sx * 256 / n) / 2;
+	}
+	mid_d += (want_d - mid_d) / 16;
+	mid_w += (want_w - mid_w) / 16;
+	int cam_d = mid_d + ((3 * isin16(ph[1]) + 2 * isin16(ph[2] + ph[0])) >> 2);    /* depth, Q8 */
+	int cam_w = mid_w + ((4 * isin16(ph[3]) + 2 * isin16(ph[0] + ph[2])) >> 2);    /* width, Q8 */
 
 	memset(gray_back, 0, sizeof(gray_back));
 

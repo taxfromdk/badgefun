@@ -7,14 +7,14 @@
 #include "res/fossasia-badgemagic-ani.xbm"
 
 xbm_t bluetooth = {
-	.bits = bluetooth_bits, 
+	.bits = (uint8_t *)bluetooth_bits,      /* only read: kept in flash, not RAM */
 	.w = bluetooth_width, 
 	.h = bluetooth_height,
 	.fh = 11
 };
 
 xbm_t splash = {
-	.bits = foss_asia_2_bits, 
+	.bits = (uint8_t *)foss_asia_2_bits,
 	.w = foss_asia_2_width, 
 	.h = foss_asia_2_height,
 	.fh = 11

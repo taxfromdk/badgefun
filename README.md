@@ -31,6 +31,7 @@ switched on.
 | Skim | A flight low over a single Menger cube. Shots fall toward it and bounce. |
 | Bulb | The same over a ball cut from a Menger sponge that slowly warps. |
 | Mandel | Dives into four places of the Mandelbrot set, spinning. |
+| Fluid | "TAX" written in ink on water (Jos Stam's fluid solver); a bright particle shoots through and stirs it away while the camera floats above. The letters are in the font of FOSSASIA's Badge Magic app (`tools/badgefun/font.json`, Apache 2.0, by way of [xecaz/badge.magic.xecaz](https://github.com/xecaz/badge.magic.xecaz)). |
 | Show | The reel: all of the above except Road, each for 3 to 8 seconds, each picking up where it left off. |
 | Cal | Brightness bars, for judging the grey levels. |
 
@@ -59,6 +60,7 @@ whichever scene is playing:
 | Skim | fire a pair of shots |
 | Bulb | fire a pair of shots |
 | Mandel | on to the next place |
+| Fluid | write the name afresh |
 
 The other presses:
 

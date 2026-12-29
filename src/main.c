@@ -25,7 +25,6 @@ extern volatile uint32_t life_gray_dir[8][LED_COLS / 2][2];
 extern volatile uint16_t life_gray_it[8][LED_COLS / 2];
 extern uint32_t life_gray_out[LED_COLS / 2][2];
 extern uint32_t life_gray_mask[2];
-extern uint8_t life_gray_gain[LED_ROWS * 2 + 1];
 
 #include "power.h"
 #include "data.h"
@@ -193,8 +192,21 @@ static void mode_setup_normal();
  */
 static volatile uint8_t isp_request;
 
+static volatile uint8_t cal_request;
+static uint8_t cal_args[18];
+
 static void usb_rx(uint8_t *buf, uint16_t len)
 {
+	if (len >= 8 && memcmp(buf, "gpix", 4) == 0) {      /* see gray_fill() in life.c */
+		memcpy(cal_args, buf + 4, 4);
+		cal_request = 2;
+		return;
+	}
+	if (len >= 22 && memcmp(buf, "gcal", 4) == 0) {     /* see gray_cal() in life.c */
+		memcpy(cal_args, buf + 4, sizeof(cal_args));
+		cal_request = 1;
+		return;
+	}
 	if (len >= 8 && memcmp(buf, "wch-isp", 7) == 0) {
 		isp_request = buf[7];
 		return;
@@ -400,6 +412,10 @@ static uint16_t common_tasks(tmosTaskID task_id, uint16_t events)
 
 	if (events & SCAN_BOOTLD_BTN) {
 		static uint32_t hold;
+		if (cal_request) {
+			if (cal_request == 2) gray_fill(cal_args); else gray_cal(cal_args);
+			cal_request = 0;
+		}
 		if (isp_request) {
 			uint8_t m = isp_request;
 			isp_request = 0;
@@ -915,13 +931,13 @@ static void enter_clock_submenu()
 }
 
 // Games submenu: 0 = Snake, 1 = Flappy, 2 = Pong
-#define GAMES_COUNT 16
+#define GAMES_COUNT 17
 static int games_submenu_sel = 0;
 
 static void disp_games_submenu(void)
 {
 	memset(fb, 0, sizeof(fb));
-	static const char *labels[] = { "SNAKE", "FLAPPY", "PONG", "LIFE", "MARCH", "ROAD", "ROTO", "CAL", "SWARM", "GASKET", "SPONGE", "SHIP", "SKIM", "BULB", "SHOW", "MANDEL" };
+	static const char *labels[] = { "SNAKE", "FLAPPY", "PONG", "LIFE", "MARCH", "ROAD", "ROTO", "CAL", "SWARM", "GASKET", "SPONGE", "SHIP", "SKIM", "BULB", "SHOW", "MANDEL", "FLUID" };
 
 	int page  = games_submenu_sel / 2;
 	int item0 = page * 2;
@@ -996,6 +1012,9 @@ static void games_submenu_select(void)
 			break;
 		case 15:
 			mandel_start();
+			break;
+		case 16:
+			fluid_start();
 			break;
 	}
 }
@@ -1195,7 +1214,7 @@ int main()
 	roto_init();
 	stop_all_animation();
 
-	/* Boot straight into Game of Life. Long-press KEY2 there returns to the
+	/* Boot straight into the reel of all effects. Long-press KEY2 there returns to the
 	 * normal menu (ANIMATION, BT-PAIRING, CLOCK, GAMES, OFF). */
 	mode = GAME;
 	show_start();

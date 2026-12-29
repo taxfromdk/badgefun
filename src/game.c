@@ -31,8 +31,8 @@ static int         speed_ms;
 
 extern void return_to_menu(void);
 typedef struct {
-    int x;
-    int y;
+    int8_t x;                  /* the panel is 44 x 11: small numbers save RAM */
+    int8_t y;
 } Position;
 
 static void game_exit(void);

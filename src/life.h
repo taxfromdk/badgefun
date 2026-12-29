@@ -24,6 +24,7 @@ void ship_start(void);
 void skim_start(void);
 void bulb_start(void);
 void mandel_start(void);
+void fluid_start(void);
 int  mandel_tour(uint32_t ticks);
 void show_start(void);
 void show_stop(void);
@@ -46,7 +47,6 @@ struct sponge_view {
 void sponge_render(const struct sponge_view *vw);
 int  sponge_dist(uint32_t x, uint32_t y, uint32_t z);
 
-extern uint8_t life_gray_gain[LED_ROWS * 2 + 1];
 
 /* 256-step brightness display (life.c). Draw a frame into gray_back: a pixel
  * of brightness 0..255 (proportional to light output) has bit b of that
@@ -56,6 +56,8 @@ extern uint16_t gray_back[8][LED_COLS];
 void gray_on(void);
 void gray_off(void);
 void gray_publish(void);
+void gray_cal(const uint8_t *p);
+void gray_fill(const uint8_t *p);
 
 /* One shared timer task for March, Road and Roto (the system only has room
  * for a few tasks): call frame() every ms milliseconds until fx_stop(). */

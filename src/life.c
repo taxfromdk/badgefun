@@ -87,15 +87,7 @@ volatile uint16_t life_gray_it[8][LED_COLS / 2];       /* loop passes of 1/15 us
 uint32_t life_gray_out[LED_COLS / 2][2];               /* the column's own pin */
 uint32_t life_gray_mask[2];                            /* all LED pins      */
 
-/* On-time for the number of LEDs lit together in a double column (0..22),
- * in 64ths of the longest possible time. Two things in one table:
- *  - overall brightness: full time is far too bright, 20/64 is comfortable;
- *  - LEDs in a sparsely lit column are brighter, so they get a little less
- *    (1 row matched the full block at 54/64 of its time, measured by eye
- *    with the CAL screen; the values in between are estimated). */
-uint8_t life_gray_gain[LED_ROWS * 2 + 1] = {
-	17, 17, 17, 18, 18, 18, 18, 18, 18, 19, 19, 19, 19, 19, 19, 19, 20, 20, 20, 20, 20, 20, 20
-};
+#include "gray_cal.h"                      /* gray_cal_it[n][k]: measured on-times */
 
 static const int16_t sintab[256] = {
 	    0,    25,    50,    75,   100,   125,   150,   175,   200,   224,   249,   273,   297,   321,   345,   369,
@@ -415,21 +407,20 @@ publish:
  * for every period of every double column. */
 void gray_publish(void)
 {
-	/* on-times of the eight periods at full time, in passes of 1/15 us */
-	static const uint16_t base_it[8] = { 22, 45, 90, 180, 360, 720, 1440, 2880 };
-
 	for (int k = 0; k < 8; k++) {
 		for (int d = 0; d < LED_COLS / 2; d++) {
 			uint16_t c1 = gray_back[k][2 * d], c2 = gray_back[k][2 * d + 1];
 			uint32_t m[4] = { 0, 0, 0, 0 };
 			uint16_t it = 0;
 			/* All LEDs of a double column share one driving pin, so each
-			 * is dimmer the more are lit; life_gray_gain[n] makes up for
-			 * it (and sets the overall brightness). */
+			 * is dimmer the more are lit, and a short on-time does not give
+			 * exactly its share of light. The table has the on-time for
+			 * every period and every number of LEDs lit together, measured
+			 * with a camera so that each period gives twice the light of
+			 * the one before, the same for any number lit. */
 			int n = __builtin_popcount(c1) + __builtin_popcount(c2);
 			if (n) {
-				uint32_t v = ((uint32_t)base_it[k] * life_gray_gain[n]) >> 6;
-				it = (v ? v : 1) | (n > 5 ? 0x8000 : 0);
+				it = gray_cal_it[n - 1][k];
 				led_dcol_masks(d, c1, c2, m);
 			}
 			PFIC_DisableIRQ(TMR0_IRQn);
@@ -453,6 +444,47 @@ void gray_on(void)
 	}
 	TMR0_TimerInit(FREQ_SYS / SCAN_HZ);       /* the interrupt sets its own periods */
 	life_gray_active = 1;
+}
+
+/* For measuring the panel with a camera (tools/badgefun/graycal/): stop
+ * whatever is drawing and light n LEDs (0..22) in every "every"th double
+ * column, in each of the eight periods for exactly the given time (as in
+ * life_gray_it: passes of 1/15 us, bit 15 = strong drive, 0 = period off).
+ * p = n, eight times as 16-bit numbers (low byte first), every. */
+void gray_cal(const uint8_t *p)
+{
+	int n = p[0], every = p[17] ? p[17] : 1;
+	uint16_t c1 = (uint16_t)((1u << ((n + 1) / 2)) - 1), c2 = (uint16_t)((1u << (n / 2)) - 1);
+	fx_stop();
+	show_stop();
+	if (!life_gray_active)
+		gray_on();
+	for (int k = 0; k < 8; k++)
+		for (int d = 0; d < LED_COLS / 2; d++) {
+			uint32_t m[4];
+			led_dcol_masks(d, c1, c2, m);
+			PFIC_DisableIRQ(TMR0_IRQn);
+			life_gray_dir[k][d][0] = m[0];
+			life_gray_dir[k][d][1] = m[1];
+			life_gray_it[k][d] = (n && d % every == 0) ? (uint16_t)(p[1 + 2 * k] | (p[2 + 2 * k] << 8)) : 0;
+			PFIC_EnableIRQ(TMR0_IRQn);
+		}
+}
+
+/* For checking the result the same way: the rows of a mask (two bytes, low
+ * first) at one brightness 0..255, the other rows at another, drawn the way
+ * any effect draws. p = mask, brightness, brightness of the rest. */
+void gray_fill(const uint8_t *p)
+{
+	uint16_t mask = (uint16_t)(p[0] | (p[1] << 8)), rest = (uint16_t)(((1u << LED_ROWS) - 1) & ~mask);
+	fx_stop();
+	show_stop();
+	if (!life_gray_active)
+		gray_on();
+	for (int k = 0; k < 8; k++)
+		for (int x = 0; x < LED_COLS; x++)
+			gray_back[k][x] = (uint16_t)(((p[2] >> k) & 1 ? mask : 0) | ((p[3] >> k) & 1 ? rest : 0));
+	gray_publish();
 }
 
 void gray_off(void)
@@ -488,7 +520,7 @@ static void show_life(void) { life_start(NULL); }
 static void (*const show_list[])(void) = {
 	show_life, march_start, roto_start, swarm_start,       /* (Road is left out) */
 	gasket_start, sponge_start, ship_start, skim_start, bulb_start,
-	mandel_start,
+	mandel_start, fluid_start,
 };
 #define SHOW_COUNT ((int)(sizeof(show_list) / sizeof(show_list[0])))
 static uint8_t  show_on;

@@ -9,3 +9,4 @@ src/roto_tex.h
 /oem-backup/
 __pycache__/
 build.log
+/airfast

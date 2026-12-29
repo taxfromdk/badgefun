@@ -104,12 +104,35 @@ src/game.c \
 $(OTA_SOURCES) \
 src/flappy.c \
 src/pong.c \
+src/life.c \
+src/march.c \
+src/road.c \
+src/roto.c \
+src/cal.c \
+src/swarm.c \
+src/gasket.c \
+src/sponge.c \
+src/ship.c \
+src/skim.c \
+src/bulb.c \
+src/mandel.c \
+
+# Optional file that is not part of the repository (see tools/badgefun):
+#  src/roto_tex.h   your own picture for the Roto effect
+HAVE_ROTO_TEX := $(wildcard src/roto_tex.h)
 
 # Aux buttons (KEY3/KEY4) only exist on 4-key hardware
 ifeq ($(KEY_COUNT), 4)
 C_SOURCES += src/auxbtn.c
 endif
 
+
+# PROBE=1 builds the wiring probe instead of the badge firmware: only the
+# chip library, the USB code and src/probe.c.
+ifeq ($(PROBE), 1)
+C_SOURCES := $(filter CH5xx_ble_firmware_library/% src/usb/% src/debug.c, $(C_SOURCES)) src/probe.c
+TARGET = badge-probe
+endif
 
 # ASM sources
 ASM_SOURCES =  \
@@ -174,9 +197,6 @@ ifeq ($(LED_T_PB6), 1)
 CFLAGS += -DLED_T_PB6=1
 endif
 # KEY1 connects PA1 to GND when pressed (instead of to VCC)
-ifeq ($(KEY1_ACTIVE_LOW), 1)
-CFLAGS += -DKEY1_ACTIVE_LOW=1
-endif
 # Exchange the roles of KEY1 and KEY2
 ifeq ($(SWAP_KEYS), 1)
 CFLAGS += -DSWAP_KEYS=1
@@ -186,6 +206,10 @@ CFLAGS += -DHW_KEY_COUNT=$(KEY_COUNT)
 
 CFLAGS += -DVERSION='"$(VERSION)"' -DVERSION_ABBR='"$(VERSION_ABBR)"'
 CFLAGS += -DCLK_OSC32K=2
+ifneq ($(HAVE_ROTO_TEX),)
+CFLAGS += -DROTO_TEX_CUSTOM
+endif
+
 
 # Generate dependency information
 CFLAGS += -MMD -MP
@@ -239,6 +263,13 @@ OBJECTS = $(addprefix $(BUILD_DIR)/, $(C_SOURCES:.c=.o))
 
 # list of ASM program objects
 OBJECTS += $(addprefix $(BUILD_DIR)/, $(ASM_SOURCES:.S=.o))
+
+# The version text the badge shows when it starts. build.sh writes the time
+# of day into it; a plain "make" gets a placeholder.
+src/build_stamp.h:
+	echo '#define BUILD_STAMP "V 0000"' > $@
+
+$(OBJECTS): | src/build_stamp.h
 
 $(BUILD_DIR)/%.o: %.c Makefile
 	@mkdir -pv $(dir $@)

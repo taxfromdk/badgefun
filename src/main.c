@@ -15,6 +15,17 @@
 #include "game.h"
 #include "flappy.h"
 #include "pong.h"
+#include "life.h"
+#include "build_stamp.h"
+
+/* Defined in life.c: while active, TMR0_IRQHandler drives the display from
+ * these four PWM bit-planes instead of the 1-bit framebuffer. */
+extern volatile uint8_t  life_gray_active;
+extern volatile uint32_t life_gray_dir[8][LED_COLS / 2][2];
+extern volatile uint16_t life_gray_it[8][LED_COLS / 2];
+extern uint32_t life_gray_out[LED_COLS / 2][2];
+extern uint32_t life_gray_mask[2];
+extern uint8_t life_gray_gain[LED_ROWS * 2 + 1];
 
 #include "power.h"
 #include "data.h"
@@ -160,6 +171,98 @@ static int clock_active = 0;
 __HIGH_CODE
 
 static void mode_setup_normal();
+/* ---- entering the bootloader on a command from USB ----------------------
+ * Sending the text "wch-ispT" over the USB serial port (or as a HID report)
+ * starts the chip's bootloader, like holding KEY2 does, so the badge can be
+ * flashed without touching it.
+ *
+ * A restart is no use: the real bootloader only stays if the boot pin PB22
+ * is physically held. So the bootloader's RAM image is loaded here from the
+ * chip's own flash, the way its own start-up code would, its three "is the pin held?"
+ * routines are replaced by one that says yes, and its main routine is
+ * entered with a plain jump.
+ *
+ * The app runs without the right to touch the processor's control registers:
+ * a csr instruction faults, and the fault handler restarts the chip. Nothing
+ * on this path may use one. Interrupts are switched off through the
+ * interrupt controller instead.
+ *
+ * Once started, nothing the copy needs may live in flash: the bootloader
+ * erases and rewrites it, and a hook into the old firmware's code would
+ * land in the new firmware's (this hung the badge once).
+ */
+static volatile uint8_t isp_request;
+
+static void usb_rx(uint8_t *buf, uint16_t len)
+{
+	if (len >= 8 && memcmp(buf, "wch-isp", 7) == 0) {
+		isp_request = buf[7];
+		return;
+	}
+	legacy_usb_rx(buf, len);
+}
+
+/* The bootloader sits in the chip's own flash at 0x78000. Its start-up code
+ * copies 0x2418 bytes from 0xa4 behind that to 0x20003800 and clears what
+ * follows up to 0x200060c0; the same is done here. Only version 02.40 for
+ * the CH582 is known: anything else is left alone. */
+#define ISP_IMAGE     ((const uint8_t *)(0x78000 + 0xa4))
+#define ISP_IMAGE_LEN 0x2418
+#define ISP_RAM       0x20003800
+
+static int isp_known(void)
+{
+	static const uint8_t pin_check[8] = { 0xb7, 0x17, 0x00, 0x40, 0x03, 0xa5, 0x47, 0x0c };
+	static const uint8_t main_start[8] = { 0x39, 0x71, 0x22, 0xdc, 0x23, 0x82, 0x01, 0xc4 };
+	return memcmp(ISP_IMAGE + (0x20003890 - ISP_RAM), pin_check, 8) == 0
+	    && memcmp(ISP_IMAGE + (0x200038a2 - ISP_RAM), pin_check, 8) == 0
+	    && memcmp(ISP_IMAGE + (0x200038b0 - ISP_RAM), pin_check, 8) == 0
+	    && memcmp(ISP_IMAGE + (0x20004ebc - ISP_RAM), main_start, 8) == 0;
+}
+
+__attribute__((noreturn, noinline)) static void isp_load(void)
+{
+	/* From here on the app's own memory is overwritten: only locals. */
+	volatile uint8_t *ram = (volatile uint8_t *)0x20003800;
+	for (uint32_t i = 0; i < ISP_IMAGE_LEN; i++)
+		ram[i] = ISP_IMAGE[i];
+	for (uint32_t i = 0x2418; i < 0x28c0; i++)
+		ram[i] = 0;
+	/* "li a0,1 ; ret" over each of the three pin routines. Nothing the
+	 * copy uses may live in flash: the bootloader is about to erase it. */
+	static const uint16_t yes[2] = { 0x4505, 0x8082 };
+	volatile uint16_t *pin;
+	uint16_t y0 = yes[0], y1 = yes[1];
+	pin = (volatile uint16_t *)0x20003890; pin[0] = y0; pin[1] = y1;   /* PB7?  */
+	pin = (volatile uint16_t *)0x200038a2; pin[0] = y0; pin[1] = y1;   /* PB11? */
+	pin = (volatile uint16_t *)0x200038b0; pin[0] = y0; pin[1] = y1;   /* PB22  */
+	asm volatile(
+		".option push\n .option norelax\n"
+		"li gp,0x20006410\n li sp,0x20008000\n"
+		"li t0,0x20004ebc\n jr t0\n"
+		".option pop\n");
+	while (1)
+		;
+}
+
+static void enter_isp(uint8_t method)
+{
+	if (method != 'T' || !isp_known())
+		return;
+	for (int n = 16; n < 64; n++)
+		PFIC_DisableIRQ(n);
+	leds_releaseall();
+	/* Leave the USB bus and stay off it long enough for the computer to
+	 * notice, so that it asks the bootloader who it is. (DelayMs runs
+	 * about three times fast here.) */
+	R8_USB_INT_EN = 0;
+	R8_USB_CTRL = RB_UC_RESET_SIE | RB_UC_CLR_ALL;
+	R8_UDEV_CTRL = 0;
+	R16_PIN_ANALOG_IE &= ~(RB_PIN_USB_IE | RB_PIN_USB_DP_PU);
+	DelayMs(2000);
+	isp_load();
+}
+
 static void disp_clock();
 static void disp_menu();
 static void menu_up();
@@ -297,6 +400,11 @@ static uint16_t common_tasks(tmosTaskID task_id, uint16_t events)
 
 	if (events & SCAN_BOOTLD_BTN) {
 		static uint32_t hold;
+		if (isp_request) {
+			uint8_t m = isp_request;
+			isp_request = 0;
+			enter_isp(m);
+		}
 		hold = isBootKeyPressed() ? hold + 1 : 0;
 		if (hold > 10) {
 			reset_jump();
@@ -807,13 +915,13 @@ static void enter_clock_submenu()
 }
 
 // Games submenu: 0 = Snake, 1 = Flappy, 2 = Pong
-#define GAMES_COUNT 3
+#define GAMES_COUNT 16
 static int games_submenu_sel = 0;
 
 static void disp_games_submenu(void)
 {
 	memset(fb, 0, sizeof(fb));
-	static const char *labels[] = { "SNAKE", "FLAPPY", "PONG" };
+	static const char *labels[] = { "SNAKE", "FLAPPY", "PONG", "LIFE", "MARCH", "ROAD", "ROTO", "CAL", "SWARM", "GASKET", "SPONGE", "SHIP", "SKIM", "BULB", "SHOW", "MANDEL" };
 
 	int page  = games_submenu_sel / 2;
 	int item0 = page * 2;
@@ -850,6 +958,45 @@ static void games_submenu_select(void)
 		case 2:
 			pong_start((uint16_t *)fb);
 			break;
+		case 3:
+			life_start((uint16_t *)fb);
+			break;
+		case 4:
+			march_start();
+			break;
+		case 5:
+			road_start();
+			break;
+		case 6:
+			roto_start();
+			break;
+		case 7:
+			cal_start();
+			break;
+		case 8:
+			swarm_start();
+			break;
+		case 9:
+			gasket_start();
+			break;
+		case 10:
+			sponge_start();
+			break;
+		case 11:
+			ship_start();
+			break;
+		case 12:
+			skim_start();
+			break;
+		case 13:
+			bulb_start();
+			break;
+		case 14:
+			show_start();
+			break;
+		case 15:
+			mandel_start();
+			break;
 	}
 }
 
@@ -873,6 +1020,7 @@ static void enter_games_submenu(void)
 
 void return_to_menu()
 {
+	show_stop();
 	stop_all_animation();
 	tmos_stop_task(common_taskid, CLOCK_TICK);
 	tmos_stop_task(common_taskid, STOPWATCH_TICK);
@@ -978,14 +1126,16 @@ int main()
 	ReadImageFlag();
 #endif
 	SetSysClock(CLK_SOURCE_PLL_60MHz);
-
 	debug_init();
 	PRINT("\nDebug console is on UART%d\n", DEBUG);
 
-	cdc_onWrite(legacy_usb_rx);
-	hiddev_onWrite(legacy_usb_rx);
+	cdc_onWrite(usb_rx);
+	hiddev_onWrite(usb_rx);
 	usb_start();
 
+	/* Make sure the boot pin is an input: a restart without a chip reset
+	 * keeps whatever the pin was set to before. */
+	GPIOB_ModeCfg(KEY2_PIN, GPIO_ModeIN_PU);
 	led_init();
 	TMR0_TimerInit((FREQ_SYS / 2000) / 2);
 	TMR0_ITCfg(ENABLE, TMR0_3_IT_CYC_END);
@@ -1005,7 +1155,9 @@ int main()
 #endif
 
 	power_init();
-	disp_charging();
+	/* The charging screen (battery + logo, repeating for as long as the
+	 * battery charges) is skipped, so the badge also starts while on USB. */
+	(void)disp_charging;
 #ifdef OTA_ENABLED
 	if (!ota_confirmed) {
 		ota_confirm_boot();
@@ -1019,6 +1171,10 @@ int main()
 		.h = badge_cfg.splash_bm_h,
 		.fh = badge_cfg.splash_bm_fh,
 	};
+	/* Show which build this is (the time it was built) for a second. */
+	memset(fb, 0, sizeof(fb));
+	fb_puts(BUILD_STAMP, sizeof(BUILD_STAMP), 4, 2);
+	DelayMs(1200);
 	play_splash(&spl, 0, 0, badge_cfg.splash_speedT);
 
 	load_bmlist();
@@ -1033,10 +1189,16 @@ int main()
 	game_init();
 	flappy_init();
 	pong_init();
+	life_init();
+	march_init();
+	road_init();
+	roto_init();
 	stop_all_animation();
 
-	mode = MENU;
-	disp_menu();
+	/* Boot straight into Game of Life. Long-press KEY2 there returns to the
+	 * normal menu (ANIMATION, BT-PAIRING, CLOCK, GAMES, OFF). */
+	mode = GAME;
+	show_start();
 	while (1) {
 		TMOS_SystemProcess();
 	}
@@ -1050,6 +1212,62 @@ void TMR0_IRQHandler(void)
 	int state;
 
 	if (TMR0_GetITFlag(TMR0_3_IT_CYC_END)) {
+		/* Brightness in 256 steps per pixel. Each double column is lit
+		 * eight times, for 1.5, 3, 6 ... 192 us (times the brightness
+		 * setting), each time with the pixels whose brightness has that
+		 * bit set. gray_publish() in life.c has worked out the port
+		 * settings and the time for every period; here they are only
+		 * applied. Every period runs from one register write (on) to
+		 * another (off): short ones timed by a counted loop, long ones by
+		 * restarting the timer and switching off first thing next time. */
+		if (life_gray_active) {
+			static uint8_t gk, gd, rested;
+			uint32_t period = FREQ_SYS / 500000;        /* 2 us: go on at once */
+
+			R32_PA_DIR &= ~life_gray_mask[0];           /* all LEDs off */
+			R32_PB_DIR &= ~life_gray_mask[1];
+
+			if (++gk >= 8) {
+				gk = 0;
+				if (++gd >= LED_COLS / 2)
+					gd = 0;
+			}
+			if (gk == 0 && gd == 0 && !rested) {
+				/* Once per pass over the panel, rest for a while: that
+				 * sets the refresh rate (about 140 a second) and leaves
+				 * the processor to the drawing code. */
+				rested = 1;
+				gk = 7; gd = LED_COLS / 2 - 1;
+				period = (FREQ_SYS / 1000000) * 3800;
+			} else {
+				rested = 0;
+				uint32_t v = life_gray_it[gk][gd];
+				if (v) {
+					uint32_t it = v & 0x7fff;
+					uint32_t da = life_gray_dir[gk][gd][0], db = life_gray_dir[gk][gd][1];
+					R32_PA_OUT = (R32_PA_OUT & ~life_gray_mask[0]) | life_gray_out[gd][0];
+					R32_PB_OUT = (R32_PB_OUT & ~life_gray_mask[1]) | life_gray_out[gd][1];
+					R32_PA_PD_DRV = (R32_PA_PD_DRV & ~life_gray_mask[0]) | ((v & 0x8000) ? da : 0);
+					R32_PB_PD_DRV = (R32_PB_PD_DRV & ~life_gray_mask[1]) | ((v & 0x8000) ? db : 0);
+					R32_PA_DIR |= da;
+					R32_PB_DIR |= db;                   /* LEDs on */
+					if (it >= 450) {
+						period = it * 4;                /* 4 clock cycles a pass */
+					} else {
+						uint32_t w = it > 3 ? it - 3 : 1;
+						asm volatile("1: nop\n addi %0,%0,-1\n bnez %0,1b" : "+r"(w));
+						R32_PA_DIR &= ~life_gray_mask[0];
+						R32_PB_DIR &= ~life_gray_mask[1];
+					}
+				}
+			}
+			R32_TMR0_CNT_END = period;
+			R8_TMR0_CTRL_MOD = RB_TMR_ALL_CLEAR;        /* restart the count */
+			R8_TMR0_CTRL_MOD = RB_TMR_COUNT_EN;
+			TMR0_ClearITFlag(TMR0_3_IT_CYC_END);
+			return;
+		}
+
 		i++;
 		state = i&3;
 

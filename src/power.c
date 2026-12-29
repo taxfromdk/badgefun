@@ -6,13 +6,20 @@
 
 void poweroff()
 {
+	int low = key1_pulls_low(); // asked before the pins are let go
+
 	// Stop wasting energy
 	GPIOA_ModeCfg(GPIO_Pin_All, GPIO_ModeIN_Floating);
 	GPIOB_ModeCfg(GPIO_Pin_All, GPIO_ModeIN_Floating);
 
 	// Configure wake-up
-	GPIOA_ModeCfg(KEY1_PIN, KEY1_PULL_MODE);
-	GPIOA_ITModeCfg(KEY1_PIN, KEY1_WAKE_EDGE);
+	if (low) {
+		GPIOA_ModeCfg(KEY1_PIN, GPIO_ModeIN_PU);
+		GPIOA_ITModeCfg(KEY1_PIN, GPIO_ITMode_FallEdge);
+	} else {
+		GPIOA_ModeCfg(KEY1_PIN, GPIO_ModeIN_PD);
+		GPIOA_ITModeCfg(KEY1_PIN, GPIO_ITMode_RiseEdge);
+	}
 	GPIOA_ModeCfg(CHARGE_STT_PIN, GPIO_ModeIN_PU);
 	GPIOA_ITModeCfg(CHARGE_STT_PIN, GPIO_ITMode_FallEdge);
 	PFIC_EnableIRQ(GPIO_A_IRQn);

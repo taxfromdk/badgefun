@@ -140,6 +140,16 @@ void led_init()
 	}
 }
 
+/* Switch every LED off at once: a single register write per port, for
+ * exact timing. Runs from RAM. The next led_write2dcol() starts from the
+ * registers again, so no other state needs updating. */
+__attribute__((section(".highcode")))
+void leds_off_fast(void)
+{
+	*(volatile uint32_t *)(BA_PA + GPIO_DIR) &= ~g_PinBanks.A.bankpins_mask;
+	*(volatile uint32_t *)(BA_PB + GPIO_DIR) &= ~g_PinBanks.B.bankpins_mask;
+}
+
 void leds_releaseall() {
 	for (int i=0; i<LED_PINCOUNT; i++)
 		gpio_pin_set(led_pins + i, FLOATING);
@@ -214,6 +224,38 @@ static uint32_t combine_cols(uint16_t col1_val, uint16_t col2_val)
 		dval |= ((col2_val & 0x01) << (LED_ROWS*2+1));
 	}
 	return dval;
+}
+
+/* The port settings that light the given pixels of a double column, without
+ * applying them: m[0], m[1] = pins of port A / B to make outputs, m[2], m[3]
+ * = their output levels (only the column's own pin is high). */
+void led_dcol_masks(int dcol, uint16_t col1_val, uint16_t col2_val, uint32_t m[4])
+{
+	if (dcol == 0) {
+		uint16_t b1 = col1_val & 0x01;
+		uint16_t b2 = col2_val & 0x01;
+		col1_val = (col1_val & 0xFFFE) | b2;
+		col2_val = (col2_val & 0xFFFE) | b1;
+	}
+	uint32_t val = combine_cols(col1_val, col2_val);
+	m[0] = m[1] = m[2] = m[3] = 0;
+	if (led_pins[dcol].bank == &g_PinBanks.A)
+		m[0] = m[2] = led_pins[dcol].pin_mask;
+	else
+		m[1] = m[3] = led_pins[dcol].pin_mask;
+	for (int i = 0; i < LED_PINCOUNT; i++) {
+		if (i == dcol) continue;
+		if (val & 0x01)
+			m[led_pins[i].bank == &g_PinBanks.A ? 0 : 1] |= led_pins[i].pin_mask;
+		val >>= 1;
+	}
+}
+
+/* All LED pins of port A / B. */
+void led_port_masks(uint32_t *a, uint32_t *b)
+{
+	*a = g_PinBanks.A.bankpins_mask;
+	*b = g_PinBanks.B.bankpins_mask;
 }
 
 void led_write2dcol(int dcol, uint16_t col1_val, uint16_t col2_val)

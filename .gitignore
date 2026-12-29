@@ -1,0 +1,11 @@
+# build output
+build*/
+# written by build.sh / the Makefile
+src/build_stamp.h
+# your own, not for the repository (see tools/badgefun)
+src/roto_tex.h
+# local tools and backups
+/wchisp
+/oem-backup/
+__pycache__/
+build.log

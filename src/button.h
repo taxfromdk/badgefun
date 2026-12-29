@@ -14,17 +14,20 @@ enum keys {
 #define KEY2_PIN (GPIO_Pin_22) // PB
 #define KEY1_PIN (GPIO_Pin_1) // PA
 
-// KEY1 normally connects PA1 to VCC. On some 2-key USB-C boards it connects
-// PA1 to GND instead (build with KEY1_ACTIVE_LOW=1).
-#ifdef KEY1_ACTIVE_LOW
-#define KEY1_PULL_MODE (GPIO_ModeIN_PU)
-#define KEY1_WAKE_EDGE (GPIO_ITMode_FallEdge)
-#define KEY1_IS_DOWN() (!GPIOA_ReadPortPin(KEY1_PIN))
-#else
-#define KEY1_PULL_MODE (GPIO_ModeIN_PD)
-#define KEY1_WAKE_EDGE (GPIO_ITMode_RiseEdge)
-#define KEY1_IS_DOWN() (GPIOA_ReadPortPin(KEY1_PIN))
-#endif
+/* KEY1 is wired in two ways on boards of the same family: the key pulls PA1
+ * up to the supply, or down to ground (newer boards, FOSSASIA issue #213).
+ * The scan in button.c reads the pin with a pull-down and with a pull-up in
+ * turn and works out which, so the same firmware runs on both. This method
+ * comes from github.com/xecaz/badge.magic.xecaz (Apache 2.0). */
+extern volatile uint8_t key1_now;   // 1 = KEY1 is held
+extern volatile uint8_t key1_line;  // the pin now: 0 loose, 1 held low, 2 held high
+extern volatile uint8_t key1_idle;  // what the pin does with no key held
+extern volatile uint8_t key1_kind;  // seen this run: 0 nothing yet, 1 key pulls low, 2 high
+#define KEY1_KIND_ADDR (EEPROM_MAX_SIZE - 1) // data flash, the one byte behind the settings
+#define KEY1_KIND_LOW  ('L')
+int key1_pulls_low(void);   // for the wake-up: from this run, else from the data flash
+void key1_remember(void);   // note a newly seen kind in the data flash (not from an interrupt)
+#define KEY1_IS_DOWN() (key1_now)
 
 // SWAP_KEYS=1 exchanges the roles of the two buttons: the PB22 button acts
 // as KEY1 and the PA1 button as KEY2.

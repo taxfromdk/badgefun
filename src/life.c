@@ -1,0 +1,692 @@
+/* Life: Conway's Game of Life on a virtual grid seen through a perspective
+ * camera. This file also holds what all the grey-level effects share: the
+ * bit planes and their brightness curve, the frame task, and the Show (the
+ * reel that plays the effects in turn).
+ *
+ * A 128x64 grid lies flat on the z=0 plane and repeats without end. A
+ * pinhole camera looks at its centre; for every LED a ray is cast from the
+ * camera through that pixel, intersected with the plane, and the grid is
+ * sampled there with bilinear filtering.
+ *
+ * Each time Life starts, the view is flat for a moment, straight down with
+ * one cell per LED, and then tilts and pulls out into an orbit round the
+ * grid centre, its distance moving in and out on a slow sine.
+ *
+ *   KEY1 short : new random colony
+ *   KEY1 long  : brightness test screen (15 bars) on / off
+ *   KEY2 short : switch to March
+ *   KEY2 long  : back to the menu
+ *
+ * STATIC_TEST: the grid holds a fixed test pattern (border, X, corner block)
+ * and Life does not run, so the projection can be judged by eye. (Then KEY1
+ * short switches tilted / straight-down view and KEY2 short shows the
+ * brightness test screen.)
+ *
+ * Grey levels: eight on-periods with lengths in powers of two per double
+ * column (see gray_publish() here and TMR0_IRQHandler in main.c). While an
+ * effect runs the panel is scanned faster than usual, because grey levels
+ * flicker at the normal scan rate. Frames are built in a back buffer and
+ * published in one go, so no half-drawn frame shows.
+ */
+#include "life.h"
+#include "power.h"
+
+#include <stdio.h>
+#include "usb/usb.h"
+#include "leddrv.h"
+#include "CH58xBLE_LIB.h"
+#include "button.h"
+#if HW_KEY_COUNT == 4
+#include "auxbtn.h"
+#endif
+#include "CH58x_common.h"
+#include <string.h>
+#include <stdlib.h>
+
+#define GW            128                        /* virtual grid: 128 x 64,   */
+#define GH            64                         /* about 17 panels in area   */
+#define CW            ((GH + 31) / 32)           /* 32-bit words per column   */
+#define TOP_MASK      (0xffffffffu >> (CW * 32 - GH))  /* used bits of the last word */
+
+#define STATIC_TEST   0                          /* 1: fixed pattern, no Life */
+
+#define FRAME_MS      50                         /* 20 camera frames a second */
+#define GEN_FRAMES    1                          /* new generation every frame (0.05 s) */
+#define CYCLE_FRAMES  400                        /* 20 s per in/out cycle     */
+#define ORBIT_FRAMES  160                        /* 8 s per turn around the grid */
+#define SCAN_HZ       8000                       /* panel scan while active   */
+#define MS_TO_TMOS(ms) ((uint32_t)(ms) * 1000 / 625)
+#define EVT_TICK      (1 << 0)
+
+#define DENSITY       15                         /* % of cells alive at reseed */
+#define STALL_LIMIT   180                        /* reseed after ~9 s stuck    */
+
+#define Q             10
+#define ONE           (1 << Q)                   /* 1.0 in Q10                */
+#define FOCAL         (40 * ONE)                 /* pinhole focal length      */
+#define DIST_MID      (56 * ONE)                 /* camera distance: middle   */
+#define DIST_AMP      (24 * ONE)                 /* ... plus/minus this       */
+#define ELEV_TILT     46                         /* ~65 deg above the plane   */
+#define ELEV_TOP      64                         /* 90 deg: straight down     */
+#define GRID_STEP     16                         /* floor line every 16 cells */
+#define GRID_DUTY     3                          /* line brightness, of 63    */
+#define T_MAX         (8 * ONE)                  /* ignore hits farther than this */
+
+extern void return_to_menu(void);
+
+/* Shared with the display refresh in main.c: set while a grey-level effect
+ * owns the panel. */
+volatile uint8_t  life_gray_active = 0;
+
+/* What the display interrupt shows: for each of the eight on-periods of each
+ * double column, the port settings (pins to drive) and how long. Prepared by
+ * gray_publish() so that the interrupt itself has almost nothing to do. */
+volatile uint32_t life_gray_dir[8][LED_COLS / 2][2];   /* port A, port B    */
+volatile uint16_t life_gray_it[8][LED_COLS / 2];       /* loop passes of 1/15 us;
+                                                          bit 15: strong drive */
+uint32_t life_gray_out[LED_COLS / 2][2];               /* the column's own pin */
+uint32_t life_gray_mask[2];                            /* all LED pins      */
+
+/* On-time for the number of LEDs lit together in a double column (0..22),
+ * in 64ths of the longest possible time. Two things in one table:
+ *  - overall brightness: full time is far too bright, 20/64 is comfortable;
+ *  - LEDs in a sparsely lit column are brighter, so they get a little less
+ *    (1 row matched the full block at 54/64 of its time, measured by eye
+ *    with the CAL screen; the values in between are estimated). */
+uint8_t life_gray_gain[LED_ROWS * 2 + 1] = {
+	17, 17, 17, 18, 18, 18, 18, 18, 18, 19, 19, 19, 19, 19, 19, 19, 20, 20, 20, 20, 20, 20, 20
+};
+
+static const int16_t sintab[256] = {
+	    0,    25,    50,    75,   100,   125,   150,   175,   200,   224,   249,   273,   297,   321,   345,   369,
+	  392,   415,   438,   460,   483,   505,   526,   548,   569,   590,   610,   630,   650,   669,   688,   706,
+	  724,   742,   759,   775,   792,   807,   822,   837,   851,   865,   878,   891,   903,   915,   926,   936,
+	  946,   955,   964,   972,   980,   987,   993,   999,  1004,  1009,  1013,  1016,  1019,  1021,  1023,  1024,
+	 1024,  1024,  1023,  1021,  1019,  1016,  1013,  1009,  1004,   999,   993,   987,   980,   972,   964,   955,
+	  946,   936,   926,   915,   903,   891,   878,   865,   851,   837,   822,   807,   792,   775,   759,   742,
+	  724,   706,   688,   669,   650,   630,   610,   590,   569,   548,   526,   505,   483,   460,   438,   415,
+	  392,   369,   345,   321,   297,   273,   249,   224,   200,   175,   150,   125,   100,    75,    50,    25,
+	    0,   -25,   -50,   -75,  -100,  -125,  -150,  -175,  -200,  -224,  -249,  -273,  -297,  -321,  -345,  -369,
+	 -392,  -415,  -438,  -460,  -483,  -505,  -526,  -548,  -569,  -590,  -610,  -630,  -650,  -669,  -688,  -706,
+	 -724,  -742,  -759,  -775,  -792,  -807,  -822,  -837,  -851,  -865,  -878,  -891,  -903,  -915,  -926,  -936,
+	 -946,  -955,  -964,  -972,  -980,  -987,  -993,  -999, -1004, -1009, -1013, -1016, -1019, -1021, -1023, -1024,
+	-1024, -1024, -1023, -1021, -1019, -1016, -1013, -1009, -1004,  -999,  -993,  -987,  -980,  -972,  -964,  -955,
+	 -946,  -936,  -926,  -915,  -903,  -891,  -878,  -865,  -851,  -837,  -822,  -807,  -792,  -775,  -759,  -742,
+	 -724,  -706,  -688,  -669,  -650,  -630,  -610,  -590,  -569,  -548,  -526,  -505,  -483,  -460,  -438,  -415,
+	 -392,  -369,  -345,  -321,  -297,  -273,  -249,  -224,  -200,  -175,  -150,  -125,  -100,   -75,   -50,   -25,
+};
+static inline int isin(int idx) { return sintab[idx & 255]; }
+static inline int icos(int idx) { return sintab[(idx + 64) & 255]; }
+
+/* Sine of a 16-bit angle (65536 = one turn), interpolated between table
+ * entries so that slow camera moves do not advance in visible steps. */
+int isin16(uint32_t a)
+{
+	int i = (a >> 8) & 255, f = a & 255;
+	int s0 = sintab[i], s1 = sintab[(i + 1) & 255];
+	return s0 + (((s1 - s0) * f) >> 8);
+}
+static inline int icos16(uint32_t a) { return isin16(a + 16384); }
+
+/* How much of a pixel a cell covers (0..16 sixteenths) -> PWM on-time (0..63).
+ * Neither the LEDs nor the eye are linear, so this follows a 2.2 power curve;
+ * tune it from what the brightness test screen (KEY1 long) looks like. */
+static const uint8_t duty_lut[17] = {
+	0, 0, 1, 2, 3, 5, 7, 10, 14, 18, 22, 28, 33, 40, 47, 55, 63
+};
+/* Brightness test screen: the same curve as a ramp across the 44 columns. */
+static const uint8_t ramp_lut[LED_COLS] = {
+	1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 3, 3, 4, 5, 5, 6, 7, 8, 9, 10, 12, 13, 14, 16, 17, 19, 21, 23, 25, 26, 29, 31, 33, 35, 38, 40, 43, 45, 48, 51, 54, 57, 60, 63
+};
+static int calib;                                 /* 1: brightness test screen */
+
+static tmosTaskID life_taskid = INVALID_TASK_ID;
+static uint32_t   cur[GW][CW];                    /* cur[x]: column x, bit y = row y */
+static uint32_t   hash1, hash2;                   /* hashes of the last two generations */
+uint16_t          gray_back[8][LED_COLS];                 /* back buffer             */
+static int        stall, paused, pattern_idx;
+static int        topdown;                        /* 1: straight-down view   */
+#define INTRO_HOLD    30                         /* 1.5 s flat                */
+#define INTRO_MOVE    50                         /* 2.5 s moving out          */
+static int        intro;                          /* frames since Life came on */
+static uint32_t   orbit_q10;                      /* frames of orbit, Q10      */
+static uint32_t   frame;
+
+/* ---- classic patterns -------------------------------------------------- */
+typedef struct { uint8_t w, h; const uint8_t *cells; } pattern_t;
+static const uint8_t p_glider[] = {1,0, 2,1, 0,2, 1,2, 2,2, 0xff};
+static const uint8_t p_lwss[]   = {1,0, 4,0, 0,1, 0,2, 4,2, 0,3, 1,3, 2,3, 3,3, 0xff};
+static const uint8_t p_penta[]  = {2,0, 7,0, 0,1, 1,1, 3,1, 4,1, 5,1, 6,1, 8,1, 9,1, 2,2, 7,2, 0xff};
+static const uint8_t p_rpent[]  = {1,0, 2,0, 0,1, 1,1, 1,2, 0xff};
+static const uint8_t p_acorn[]  = {1,0, 3,1, 0,2, 1,2, 4,2, 5,2, 6,2, 0xff};
+static const uint8_t p_gun[] = {
+	0,4, 0,5, 1,4, 1,5, 10,4, 10,5, 10,6, 11,3, 11,7, 12,2, 12,8, 13,2, 13,8, 14,5,
+	15,3, 15,7, 16,4, 16,5, 16,6, 17,5, 20,2, 20,3, 20,4, 21,2, 21,3, 21,4, 22,1, 22,5,
+	24,0, 24,1, 24,5, 24,6, 34,2, 34,3, 35,2, 35,3, 0xff
+};
+static const pattern_t patterns[] = {
+	{3,3,p_glider}, {5,4,p_lwss}, {10,3,p_penta}, {36,9,p_gun}, {3,3,p_rpent}, {7,3,p_acorn},
+};
+#define PATTERN_COUNT ((int)(sizeof(patterns)/sizeof(patterns[0])))
+
+/* ---- Conway on the virtual grid (torus) -------------------------------- */
+
+static inline void set_cell(int x, int y) { cur[x][y >> 5] |= 1u << (y & 31); }
+static inline int  get_cell(int x, int y) { return (cur[x][y >> 5] >> (y & 31)) & 1u; }
+
+static void seed_random(void)
+{
+	memset(cur, 0, sizeof(cur));
+	for (int x = 0; x < GW; x++)
+		for (int y = 0; y < GH; y++)
+			if ((rand() % 100) < DENSITY) set_cell(x, y);
+}
+
+static void seed_pattern(int idx)
+{
+	const pattern_t *p = &patterns[idx];
+	int ox = (GW - p->w) / 2, oy = (GH - p->h) / 2;
+	if (ox < 0) ox = 0;
+	if (oy < 0) oy = 0;
+	memset(cur, 0, sizeof(cur));
+	for (const uint8_t *c = p->cells; c[0] != 0xff; c += 2) {
+		int x = ox + c[0], y = oy + c[1];
+		if (x >= 0 && x < GW && y >= 0 && y < GH) set_cell(x, y);
+	}
+}
+
+/* Fixed test picture: frame around the grid, an X in the middle, and a solid
+ * 3x3 block near the top-left corner to tell the orientation. */
+static void seed_test(void)
+{
+	memset(cur, 0, sizeof(cur));
+	for (int x = 0; x < GW; x++) { set_cell(x, 0); set_cell(x, GH - 1); }
+	for (int y = 0; y < GH; y++) { set_cell(0, y); set_cell(GW - 1, y); }
+	for (int i = 0; i < GH; i++) {
+		set_cell(GW / 2 - GH / 2 + i, i);
+		set_cell(GW / 2 + GH / 2 - i, i);
+	}
+	for (int x = 2; x <= 4; x++)
+		for (int y = 2; y <= 4; y++) set_cell(x, y);
+}
+
+/* Column shifted one row up / down, wrapping at the grid edge. */
+static void rot_up(uint32_t *o, const uint32_t *v)
+{
+	uint32_t carry = (v[CW - 1] >> ((GH - 1) & 31)) & 1u;
+	for (int k = 0; k < CW; k++) {
+		uint32_t w = v[k];
+		o[k] = (w << 1) | carry;
+		carry = w >> 31;
+	}
+	o[CW - 1] &= TOP_MASK;
+}
+static void rot_down(uint32_t *o, const uint32_t *v)
+{
+	for (int k = 0; k < CW - 1; k++)
+		o[k] = (v[k] >> 1) | (v[k + 1] << 31);
+	o[CW - 1] = (v[CW - 1] >> 1) | ((v[0] & 1u) << ((GH - 1) & 31));
+}
+
+/* One generation, in place and a whole column at a time: the eight neighbour
+ * columns (left/right, each also shifted up and down) are added with bitwise
+ * adders, so all rows of a column are counted at once. Only the old values of
+ * the previous column and of column 0 need to be kept aside. */
+static void step(void)
+{
+	uint32_t first[CW], l[CW], c[CW];
+	uint32_t lu[CW], ld[CW], ru[CW], rd[CW], cu[CW], cd[CW];
+
+	memcpy(first, cur[0], sizeof(first));
+	memcpy(l, cur[GW - 1], sizeof(l));
+
+	for (int x = 0; x < GW; x++) {
+		const uint32_t *r = (x == GW - 1) ? first : cur[x + 1];
+		memcpy(c, cur[x], sizeof(c));
+		rot_up(lu, l); rot_down(ld, l);
+		rot_up(ru, r); rot_down(rd, r);
+		rot_up(cu, c); rot_down(cd, c);
+
+		for (int k = 0; k < CW; k++) {
+			uint32_t s0 = lu[k] ^ l[k] ^ ld[k];
+			uint32_t c0 = (lu[k] & l[k]) | (ld[k] & (lu[k] ^ l[k]));
+			uint32_t s1 = ru[k] ^ r[k] ^ rd[k];
+			uint32_t c1 = (ru[k] & r[k]) | (rd[k] & (ru[k] ^ r[k]));
+			uint32_t s2 = cu[k] ^ cd[k], c2 = cu[k] & cd[k];
+
+			uint32_t ones = s0 ^ s1 ^ s2;                      /* weight 1 */
+			uint32_t ca   = (s0 & s1) | (s2 & (s0 ^ s1));      /* weight 2 */
+			uint32_t sb   = c0 ^ c1 ^ c2;                      /* weight 2 */
+			uint32_t cb   = (c0 & c1) | (c2 & (c0 ^ c1));      /* weight 4 */
+			uint32_t twos = sb ^ ca;                           /* weight 2 */
+			uint32_t cc   = sb & ca;                           /* weight 4 */
+
+			/* alive next if count == 3, or count == 2 and alive now */
+			cur[x][k] = twos & ~(cb | cc) & (ones | c[k]);
+		}
+		memcpy(l, c, sizeof(l));
+	}
+}
+
+/* Hash of the whole grid; 0 is reserved for "empty". */
+static uint32_t board_hash(void)
+{
+	uint32_t h = 2166136261u, any = 0;
+	for (int x = 0; x < GW; x++)
+		for (int k = 0; k < CW; k++) {
+			h = (h ^ cur[x][k]) * 16777619u;
+			any |= cur[x][k];
+		}
+	return any ? (h | 1u) : 0;
+}
+
+/* 0 or ONE. The grid repeats without end in both directions. */
+static inline int cell(int gi, int gj)
+{
+	gi %= GW; if (gi < 0) gi += GW;
+	gj %= GH; if (gj < 0) gj += GH;
+	return get_cell(gi, gj) ? ONE : 0;
+}
+
+/* Brightness (0..ONE) of the floor lines at edge coordinate e (Q10 cells),
+ * for a line of half-width w. */
+static int floor_line(int e, int w)
+{
+	const int step = GRID_STEP * ONE;
+	int m = e % step;
+	if (m < 0) m += step;
+	int d = m < step - m ? m : step - m;
+	if (d >= w) return 0;
+	return ((((w - d) << Q) / w) * (ONE / 2)) / w;
+}
+
+/* ---- perspective camera ------------------------------------------------ */
+
+static void render(void)
+{
+	/* Distance on a slow sine; the camera circles the grid centre at a
+	 * steady rate. Both repeat exactly, so the motion has no jump. */
+	uint32_t ua = ((frame % CYCLE_FRAMES) << 16) / CYCLE_FRAMES;
+	int D = DIST_MID + ((DIST_AMP >> Q) * isin16(ua));
+
+	/* Every time Life comes on it starts as plain 2D - straight down, one
+	 * cell per LED, square to the panel, no floor lines - holds that for
+	 * INTRO_HOLD frames, and then moves out into the orbit over INTRO_MOVE
+	 * frames. `out` goes from 0 (flat) to 1024 (in orbit), eased. */
+	int out = 1024;
+	if (intro < INTRO_HOLD + INTRO_MOVE) {
+		int m = intro < INTRO_HOLD ? 0 : ((intro - INTRO_HOLD) * 1024) / INTRO_MOVE;
+		out = (m * m * (3 * 1024 - 2 * m)) >> 20;
+		intro++;
+	}
+	orbit_q10 += out;                       /* the orbit starts from rest */
+	uint32_t az = (uint32_t)(((uint64_t)orbit_q10 << 6) / ORBIT_FRAMES);
+	D = FOCAL + (int)(((int64_t)(D - FOCAL) * out) >> 10);
+	uint32_t elev = topdown ? 16384 : 16384 - (uint32_t)(((16384 - ELEV_TILT * 256) * out) >> 10);
+	int ce = icos16(elev), se = isin16(elev);
+	int sa = isin16(az), ca = icos16(az);
+
+	/* Camera position C = D * (ce*sa, ce*ca, se); forward f = -C/|C|. */
+	int cs = (ce * sa) >> Q, cc = (ce * ca) >> Q;
+	int fx = -cs, fy = -cc, fz = -se;
+	int Cx = ((D >> 4) * cs) >> (Q - 4);
+	int Cy = ((D >> 4) * cc) >> (Q - 4);
+	int Cz = ((D >> 4) * se) >> (Q - 4);
+
+	/* Screen axes. "right" stays level with the grid plane (it is f turned a
+	 * quarter turn about the vertical), so the horizon does not roll while
+	 * orbiting; "down" = right x f completes the camera matrix. */
+	int rx = ca, ry = -sa;
+	int ux = (sa * se) >> Q;
+	int uy = (ca * se) >> Q;
+	int uz = -ce;
+
+	const int cx = (LED_COLS - 1) * (ONE / 2);        /* screen centre             */
+	const int cy = (LED_ROWS - 1) * (ONE / 2);
+	const int halfw = (GW * ONE) / 2;           /* grid centre               */
+	const int halfh = (GH * ONE) / 2;
+
+	memset(gray_back, 0, sizeof(gray_back));
+
+	if (calib) {
+		for (int px = 0; px < LED_COLS; px++)
+			for (int b = 0; b < 6; b++)
+				if (ramp_lut[px] & (1 << b))
+					gray_back[b + 2][px] = (1u << LED_ROWS) - 1;
+		goto publish;
+	}
+
+	for (int px = 0; px < LED_COLS; px++) {
+		int sx = (px << Q) - cx;
+		for (int py = 0; py < LED_ROWS; py++) {
+			int sy = (py << Q) - cy;
+
+			/* ray through this pixel = f*FOCAL + right*sx + down*sy */
+			int rdx = ((fx * (FOCAL >> Q)) + ((rx * sx + ux * sy) >> Q));
+			int rdy = ((fy * (FOCAL >> Q)) + ((ry * sx + uy * sy) >> Q));
+			int rdz = ((fz * (FOCAL >> Q)) + ((uz * sy) >> Q));
+			if (rdz > -8)
+				continue;                       /* never reaches the plane   */
+
+			int t = ((-Cz) << Q) / rdz;         /* Q10, positive             */
+			if (t <= 0 || t > T_MAX)
+				continue;
+
+			int hx = Cx + (int)(((int64_t)t * rdx) >> Q);
+			int hy = Cy + (int)(((int64_t)t * rdy) >> Q);
+
+			/* grid coordinates, sampled at cell centres */
+			int ixq = hx + halfw - (ONE / 2);
+			int iyq = hy + halfh - (ONE / 2);
+			/* flat: put the cells exactly on the LEDs (the panel has an
+			 * odd number of rows, the grid an even number) */
+			iyq += ((ONE / 2) * (1024 - out)) >> 10;
+			int gi = ixq >> Q, fxp = ixq & (ONE - 1);
+			int gj = iyq >> Q, fyp = iyq & (ONE - 1);
+			int top = (cell(gi, gj)     * (ONE - fxp) + cell(gi + 1, gj)     * fxp) >> Q;
+			int bot = (cell(gi, gj + 1) * (ONE - fxp) + cell(gi + 1, gj + 1) * fxp) >> Q;
+			int val = (top * (ONE - fyp) + bot * fyp) >> Q;   /* 0..ONE      */
+			int duty = duty_lut[(val + 32) >> 6];
+
+			/* Faint floor lines every GRID_STEP cells. A line is as wide
+			 * as one cell or one pixel's footprint on the floor, whichever
+			 * is larger, and fades as it widens, so distant lines blend
+			 * into an even haze instead of breaking into dots. */
+			int w = t >> 1;
+			if (w < ONE / 2) w = ONE / 2;
+			int g = floor_line(hx + halfw, w), g2 = floor_line(hy + halfh, w);
+			if (g2 > g) g = g2;
+			g = (((g * GRID_DUTY + ONE / 2) >> Q) * out) >> 10;
+			if (g > duty) duty = g;
+
+			uint16_t bit = 1u << py;
+			for (int b = 0; b < 6; b++)
+				if (duty & (1 << b)) gray_back[b + 2][px] |= bit;
+		}
+	}
+
+publish:
+	gray_publish();
+}
+
+/* ---- brightness display, shared with march.c ---------------------------- */
+
+/* Show the frame drawn in gray_back: work out the port settings and on-time
+ * for every period of every double column. */
+void gray_publish(void)
+{
+	/* on-times of the eight periods at full time, in passes of 1/15 us */
+	static const uint16_t base_it[8] = { 22, 45, 90, 180, 360, 720, 1440, 2880 };
+
+	for (int k = 0; k < 8; k++) {
+		for (int d = 0; d < LED_COLS / 2; d++) {
+			uint16_t c1 = gray_back[k][2 * d], c2 = gray_back[k][2 * d + 1];
+			uint32_t m[4] = { 0, 0, 0, 0 };
+			uint16_t it = 0;
+			/* All LEDs of a double column share one driving pin, so each
+			 * is dimmer the more are lit; life_gray_gain[n] makes up for
+			 * it (and sets the overall brightness). */
+			int n = __builtin_popcount(c1) + __builtin_popcount(c2);
+			if (n) {
+				uint32_t v = ((uint32_t)base_it[k] * life_gray_gain[n]) >> 6;
+				it = (v ? v : 1) | (n > 5 ? 0x8000 : 0);
+				led_dcol_masks(d, c1, c2, m);
+			}
+			PFIC_DisableIRQ(TMR0_IRQn);
+			life_gray_dir[k][d][0] = m[0];
+			life_gray_dir[k][d][1] = m[1];
+			life_gray_it[k][d] = it;
+			PFIC_EnableIRQ(TMR0_IRQn);
+		}
+	}
+}
+
+void gray_on(void)
+{
+	memset((void *)life_gray_it, 0, sizeof(life_gray_it));
+	led_port_masks(&life_gray_mask[0], &life_gray_mask[1]);
+	for (int d = 0; d < LED_COLS / 2; d++) {
+		uint32_t m[4];
+		led_dcol_masks(d, 0, 0, m);
+		life_gray_out[d][0] = m[2];
+		life_gray_out[d][1] = m[3];
+	}
+	TMR0_TimerInit(FREQ_SYS / SCAN_HZ);       /* the interrupt sets its own periods */
+	life_gray_active = 1;
+}
+
+void gray_off(void)
+{
+	life_gray_active = 0;
+	TMR0_TimerInit((FREQ_SYS / 2000) / 2);    /* normal panel scan rate    */
+}
+
+/* ---- control ----------------------------------------------------------- */
+
+static void reseed_random(void)
+{
+	uint16_t yr, mo, dy, hr, mn, sc;
+	RTC_GetTime(&yr, &mo, &dy, &hr, &mn, &sc);
+	srand(rand() ^ (hr * 3600 + mn * 60 + sc));
+	seed_random();
+	hash1 = hash2 = 0;
+	stall = 0;
+}
+
+static void life_exit(void)
+{
+	tmos_stop_task(life_taskid, EVT_TICK);
+	gray_off();
+	return_to_menu();
+}
+
+/* ---- the show: all of them in turn, 3 to 8 seconds each ------------------
+ * Each one keeps its state in its own variables and measures time from the
+ * moment it is started, so stopping its frame task freezes it and starting
+ * it again carries on from where it was. */
+static void show_life(void) { life_start(NULL); }
+static void (*const show_list[])(void) = {
+	show_life, march_start, roto_start, swarm_start,       /* (Road is left out) */
+	gasket_start, sponge_start, ship_start, skim_start, bulb_start,
+	mandel_start,
+};
+#define SHOW_COUNT ((int)(sizeof(show_list) / sizeof(show_list[0])))
+static uint8_t  show_on;
+static int      show_idx;
+static uint32_t show_deadline;
+
+/* Holding KEY1 during the show switches the badge off (KEY1 wakes it). */
+static void show_off(void)
+{
+	show_on = 0;
+	fx_stop();
+	tmos_stop_task(life_taskid, EVT_TICK);
+	gray_off();
+	/* Go dark at once, so the hold is seen to have worked, and switch off
+	 * only when the button is let go: the badge wakes on a press of this
+	 * same button, and a bouncing release would turn it straight back on. */
+	PFIC_DisableIRQ(TMR0_IRQn);
+	leds_releaseall();
+	while (KEY1_IS_DOWN())
+		DelayMs(10);
+	DelayMs(200);
+	poweroff();
+}
+
+static void show_next(void)
+{
+	fx_stop();
+	tmos_stop_task(life_taskid, EVT_TICK);
+	show_idx = (show_idx + 1) % SHOW_COUNT;
+	uint32_t turn = 4800 + rand() % 8001;              /* 3 to 8 s */
+	/* Mandel gets that long at each of its places: one whole tour. */
+	if (show_list[show_idx] == mandel_start)
+		turn *= (uint32_t)mandel_tour(turn);
+	/* Life gets three turns' worth, to show its flight out. */
+	if (show_list[show_idx] == show_life)
+		turn *= 3;
+	show_deadline = TMOS_GetSystemClock() + turn;
+	show_list[show_idx]();
+	btn_onLongPress(KEY1, show_off);       /* in place of that one's own use of it */
+}
+
+/* Called after every frame: time to move on? */
+static int show_check(void)
+{
+	if (!show_on || (int32_t)(TMOS_GetSystemClock() - show_deadline) < 0)
+		return 0;
+	show_next();
+	return 1;
+}
+
+void show_start(void)
+{
+	show_on = 1;
+	show_idx = SHOW_COUNT - 1;
+	show_next();
+}
+
+void show_stop(void) { show_on = 0; }
+
+static uint16_t life_task(tmosTaskID id, uint16_t events)
+{
+	if (events & EVT_TICK) {
+#if STATIC_TEST
+		if (!paused)
+			frame++;
+#else
+		frame++;
+		if (!paused && (frame % GEN_FRAMES) == 0) {
+			step();
+			/* empty, unchanged, or flipping between two states */
+			uint32_t h = board_hash();
+			int stuck = !h || h == hash1 || h == hash2;
+			hash2 = hash1;
+			hash1 = h;
+			if (stuck) { if (++stall >= STALL_LIMIT) reseed_random(); }
+			else stall = 0;
+		}
+#endif
+		render();
+		if (!show_check())
+			tmos_start_task(life_taskid, EVT_TICK, MS_TO_TMOS(FRAME_MS));
+		return events ^ EVT_TICK;
+	}
+	return 0;
+}
+
+#if STATIC_TEST
+static void on_reseed(void)       { topdown = !topdown; }
+#else
+static void on_reseed(void)       { reseed_random(); paused = 0; }
+#endif
+static void on_pause_toggle(void) { paused = !paused; }
+static void on_calib_toggle(void) { calib = !calib; }
+static void to_march(void)
+{
+	tmos_stop_task(life_taskid, EVT_TICK);
+	march_start();
+}
+static void on_next_pattern(void)
+{
+	seed_pattern(pattern_idx);
+	pattern_idx = (pattern_idx + 1) % PATTERN_COUNT;
+	hash1 = hash2 = 0;
+	stall = 0; paused = 0;
+}
+
+/* ---- shared frame timer for the other effects --------------------------- */
+
+static tmosTaskID fx_taskid = INVALID_TASK_ID;
+static void (*fx_frame)(void);
+static int fx_ms;
+
+/* Once a second, report over the USB serial port how many frames were drawn
+ * and how long drawing one took (32768 Hz clock), to see where time goes. */
+static void fx_stats(uint32_t draw_cycles)
+{
+	static uint32_t frames, draw_sum, last;
+	frames++;
+	draw_sum += draw_cycles;
+	uint32_t now = TMOS_GetSystemClock();
+	if (now - last >= 1600) {
+		char msg[48];
+		int n = snprintf(msg, sizeof(msg), "fx=%p fps=%lu draw_us=%lu\r\n",
+				(void *)fx_frame, (unsigned long)frames,
+				(unsigned long)((draw_sum / frames) * 15625 / 512));
+		cdc_tx_poll((uint8_t *)msg, n, 2);
+		frames = 0; draw_sum = 0; last = now;
+	}
+}
+
+static uint16_t fx_task(tmosTaskID id, uint16_t events)
+{
+	if (events & EVT_TICK) {
+		if (fx_frame) {
+			uint32_t t0 = RTC_GetCycle32k();
+			fx_frame();
+			fx_stats(RTC_GetCycle32k() - t0);
+			if (!show_check())
+				tmos_start_task(fx_taskid, EVT_TICK, MS_TO_TMOS(fx_ms));
+		}
+		return events ^ EVT_TICK;
+	}
+	return 0;
+}
+
+void fx_start(void (*frame)(void), int ms)
+{
+	fx_frame = frame;
+	fx_ms = ms;
+	tmos_start_task(fx_taskid, EVT_TICK, MS_TO_TMOS(ms));
+}
+
+void fx_stop(void)
+{
+	fx_frame = NULL;
+	tmos_stop_task(fx_taskid, EVT_TICK);
+}
+
+void life_init(void)
+{
+	life_taskid = TMOS_ProcessEventRegister(life_task);
+	fx_taskid = TMOS_ProcessEventRegister(fx_task);
+}
+
+void life_start(uint16_t *fb)
+{
+	(void)fb;
+	static uint8_t started;                /* later starts pick up where it was */
+	int first = !started;
+	started = 1;
+	if (first) { pattern_idx = 0; paused = 0; stall = 0; frame = 0; }
+	intro = 0;                              /* start flat, then move out */
+	orbit_q10 = 0;
+	gray_on();
+#if STATIC_TEST
+	(void)reseed_random; (void)step; (void)board_hash; (void)seed_pattern;
+	topdown = 0;
+	calib = 0;
+	(void)on_next_pattern;
+	seed_test();
+#else
+	if (first) reseed_random();
+#endif
+	render();
+
+#if HW_KEY_COUNT == 4
+	btn_onOnePress(KEY1, NULL); btn_onOnePress(KEY2, NULL);
+	btn_onLongPress(KEY1, NULL); btn_onLongPress(KEY2, NULL);
+	auxbtn_onOnePress(KEY3, on_reseed);
+	auxbtn_onOnePress(KEY4, life_exit);
+#else
+	btn_onOnePress(KEY1, on_reseed);
+	btn_onLongPress(KEY1, on_calib_toggle);   /* brightness bars on / off */
+	(void)on_pause_toggle;
+	btn_onOnePress(KEY2, STATIC_TEST ? on_calib_toggle : to_march);
+	(void)on_next_pattern;
+	btn_onLongPress(KEY2, life_exit);
+#endif
+
+	tmos_start_task(life_taskid, EVT_TICK, MS_TO_TMOS(FRAME_MS));
+}

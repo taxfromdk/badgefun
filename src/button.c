@@ -19,7 +19,7 @@ static uint16_t btn_task(tmosTaskID, uint16_t);
 
 void btn_init()
 {
-	GPIOA_ModeCfg(KEY1_PIN, KEY1_PULL_MODE);
+	GPIOA_ModeCfg(KEY1_PIN, GPIO_ModeIN_PD);
 	GPIOB_ModeCfg(KEY2_PIN, GPIO_ModeIN_PU);
 
 	TMR3_TimerInit(FREQ_SYS/BUTTON_SCAN_FREQ);
@@ -46,6 +46,7 @@ void btn_onLongPress(int key, void (*handler)(void))
 
 void btn_tick(void)
 {
+	key1_remember(); // any key event: note what KEY1 turned out to be
 	for (int i = 0; i < KEY_INDEX; i++) {
 		if (onePressPending[i]) {
 			onePressPending[i] = false;
@@ -133,11 +134,87 @@ static void check_keys()
 	}
 }
 
+volatile uint8_t key1_now, key1_line, key1_idle = 0xff, key1_kind;
+
+/* Every other scan the pin is read with the pull-down, then with the
+ * pull-up (registers written directly: this runs in the timer interrupt).
+ * High with the pull-down: something holds it high. Low with the pull-up:
+ * something holds it low. Else loose. The key is held when the pin is not
+ * in its idle state. Idle is "loose" as soon as that was seen once; a board
+ * with a resistor on the pin never is loose, there idle is what the pin
+ * showed at the start, or shows for 10 s on end (a start with the key
+ * held). */
+__HIGH_CODE
+static void key1_scan(void)
+{
+	static uint8_t phase, high_pd;
+	static uint16_t still;
+	uint8_t v = (R32_PA_PIN & KEY1_PIN) ? 1 : 0;
+
+	if (!phase) {
+		high_pd = v;
+		R32_PA_PD_DRV &= ~KEY1_PIN;
+		R32_PA_PU |= KEY1_PIN;
+		phase = 1;
+		return;
+	}
+	R32_PA_PU &= ~KEY1_PIN;
+	R32_PA_PD_DRV |= KEY1_PIN;
+	phase = 0;
+
+	uint8_t st = high_pd ? 2 : (v ? 0 : 1);
+	key1_line = st;
+	if (key1_idle == 0xff || st == 0)
+		key1_idle = st;
+	if (st == key1_idle) {
+		still = 0;
+		key1_now = 0;
+		return;
+	}
+	if (key1_idle != 0 && ++still > 10 * BUTTON_SCAN_FREQ / 2) {
+		key1_idle = st; // nobody holds a key that long: this is idle
+		still = 0;
+		key1_now = 0;
+		return;
+	}
+	key1_kind = st;
+	key1_now = 1;
+}
+
+/* the flash routines want buffers on a 4-byte boundary */
+static uint8_t key1_mark(void)
+{
+	uint32_t w = 0xffffffff;
+	EEPROM_READ(KEY1_KIND_ADDR, &w, 1);
+	return (uint8_t)w;
+}
+
+int key1_pulls_low(void)
+{
+	if (key1_kind)
+		return key1_kind == 1;
+	return key1_mark() == KEY1_KIND_LOW;
+}
+
+/* A board whose key pulls low gets a mark in the data flash, so that the
+ * wake-up from "off" is set up right before KEY1 was pressed in this run.
+ * One byte, written once in the badge's life (bits only go from 1 to 0). */
+void key1_remember(void)
+{
+	static uint8_t tries;
+	uint32_t w = KEY1_KIND_LOW;
+	if (key1_kind != 1 || tries >= 3 || key1_mark() != 0xff)
+		return;
+	tries++;
+	EEPROM_WRITE(KEY1_KIND_ADDR, &w, 1);
+}
+
 __INTERRUPT
 __HIGH_CODE
 void TMR3_IRQHandler(void)
 {
 	if (TMR3_GetITFlag(TMR0_3_IT_CYC_END)) {		
+		key1_scan();
 		check_keys();
 		TMR3_ClearITFlag(TMR0_3_IT_CYC_END);
 	}

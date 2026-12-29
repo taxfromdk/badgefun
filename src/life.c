@@ -519,9 +519,10 @@ static void life_exit(void)
  * it again carries on from where it was. */
 static void show_life(void) { life_start(NULL); }
 static void (*const show_list[])(void) = {
+	fluid_start,
 	show_life, march_start, roto_start, swarm_start,       /* (Road is left out) */
 	gasket_start, sponge_start, ship_start, skim_start, bulb_start,
-	mandel_start, fluid_start,
+	mandel_start,
 };
 #define SHOW_COUNT ((int)(sizeof(show_list) / sizeof(show_list[0])))
 static uint8_t  show_on;
@@ -555,6 +556,10 @@ static void show_next(void)
 	/* Mandel gets that long at each of its places: one whole tour. */
 	if (show_list[show_idx] == mandel_start)
 		turn *= (uint32_t)mandel_tour(turn);
+	/* Fluid starts afresh every time (its memory is Life's too) and gets
+	 * one whole round: the name, the stirring, the name coming back. */
+	if (show_list[show_idx] == fluid_start)
+		turn = 12 * 1600;
 	/* Life gets three turns' worth, to show its flight out. */
 	if (show_list[show_idx] == show_life)
 		turn *= 3;

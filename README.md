@@ -20,6 +20,7 @@ switched on.
 
 | Name | What you see |
 |---|---|
+| Fluid | "TAX" written in ink on a sheet of water (Jos Stam's fluid solver). One to three bright particles fly in like fighter jets and stir it away; when the first one hits, the camera floats up and rolls a little. At the end the name grows back and the camera comes down. The letters are in the font of FOSSASIA's Badge Magic app, widened (`tools/badgefun/font.json`, Apache 2.0, by way of [xecaz/badge.magic.xecaz](https://github.com/xecaz/badge.magic.xecaz)). |
 | Life | Conway's Game of Life on a 128 × 64 grid. Opens flat, one cell per LED, then the camera tilts and flies out into an orbit. |
 | March | The Utah teapot in lines, spinning, with the camera rolling. Also a solid, raymarched teapot and a cube. |
 | Road | A fast ride down a corridor with text on both walls. |
@@ -31,9 +32,8 @@ switched on.
 | Skim | A flight low over a single Menger cube. Shots fall toward it and bounce. |
 | Bulb | The same over a ball cut from a Menger sponge that slowly warps. |
 | Mandel | Dives into four places of the Mandelbrot set, spinning. |
-| Fluid | "TAX" written in ink on water (Jos Stam's fluid solver); a bright particle shoots through and stirs it away while the camera floats above. The letters are in the font of FOSSASIA's Badge Magic app (`tools/badgefun/font.json`, Apache 2.0, by way of [xecaz/badge.magic.xecaz](https://github.com/xecaz/badge.magic.xecaz)). |
-| Show | The reel: all of the above except Road, each for 3 to 8 seconds, each picking up where it left off. |
-| Cal | Brightness bars, for judging the grey levels. |
+| Show | The reel: all of the above except Road, in this order. Fluid plays one whole round of 12 seconds; the others get 3 to 8 seconds each (Life three times that, Mandel one tour of its four places) and pick up where they left off. |
+| Cal | Three test screens for judging the grey levels. |
 
 The badge starts in **Show**. All of it is fixed-point arithmetic on a
 60 MHz RISC-V core with 32 KB of RAM; frame rates run from about 12 (Bulb)

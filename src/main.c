@@ -1222,7 +1222,7 @@ int main()
 	/* Boot straight into the reel of all effects. Long-press KEY2 there returns to the
 	 * normal menu (ANIMATION, BT-PAIRING, CLOCK, GAMES, OFF). */
 	mode = GAME;
-	fluid_start();
+	show_start();
 	while (1) {
 		TMOS_SystemProcess();
 	}

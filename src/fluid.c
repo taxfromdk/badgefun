@@ -1,4 +1,4 @@
-/* Fluid: a name written in ink on a sheet of water, three bright particles
+/* Fluid: a name written in ink on a sheet of water, one to three bright particles
  * that fly through it like fighter jets and stir it up where they pass,
  * and a camera that floats above.
  *
@@ -14,12 +14,12 @@
  * motion as a whole is kept from dying faster than KEEP says.
  *
  * Cut down for a badge with very little RAM:
- *   - the sheet is 52 x 22 cells of ink, one byte each, with the name in
+ *   - the sheet is 60 x 20 cells of ink, one byte each, with the name in
  *     the font of FOSSASIA's Badge Magic app in the middle (fluid_text.h,
  *     made by tools/badgefun/make_fluid_text.py). It is shown once, with
  *     nothing round it. The water has no edges, going out on one side is
  *     coming in on the other, but ink that goes out is gone;
- *   - the velocity is on a grid half as fine, 26 x 11, one byte per
+ *   - the velocity is on a grid half as fine, 30 x 10, one byte per
  *     component (1/32 of a cell per step); what does not fit in a byte is
  *     rounded up or down by chance, so that slow water keeps moving;
  *   - the velocity and four tenths of the ink live in the memory of
@@ -58,7 +58,7 @@
 #include "usb/usb.h"
 #endif
 
-#define GW          60                     /* the sheet of ink: as large as the memory allows */
+#define GW          60                     /* the sheet of ink: as large as the frame rate allows */
 #define GH          20
 #include "fluid_text.h"                    /* fluid_text[GH][GW] */
 /* The particles fly in a space three sheets wide and high, so that they are
@@ -70,8 +70,9 @@
 
 #define FRAME_MS    2
 #define HOLD_TICKS  (3 * 1600)             /* 3 s for reading the name ... */
-#define STIR_TICKS  (HOLD_TICKS + 7 * 1600)  /* ... 7 s of stirring ... */
-#define FADE_TICKS  (1600 * 3 / 2)         /* ... 1.5 s of fading  */
+#define STIR_TICKS  (HOLD_TICKS + 5 * 1600)  /* ... 5 s of stirring ... */
+#define FADE_TICKS  (1600 * 4)             /* ... and 4 s in which the name comes back and then the camera down */
+#define LINGER      2400                   /* of those, the camera stays up for 1.5 s */
 #define VW          (GW / 2)               /* velocity grid: cells of 2 x 2 ink cells */
 #define VH          (GH / 2)
 #define VN          (VW * VH)
@@ -102,12 +103,13 @@ static int8_t  *vel;                       /* x then y, VN each, in 1/ONE veloci
 static uint32_t age, last_clock;           /* ticks of 1/1600 s since the name was written */
 static uint32_t cam_clock;                 /* the camera's own time: it never starts afresh */
 static uint8_t  written, frame_no;
-#define NPART       2
+#define NPART       3                      /* at most */
+static int      nparts = 2;                /* how many there are this time: 1 to 3 */
 static int      part[NPART][2], part_was[NPART][2];    /* the particles: ink cells, Q8 */
 static uint16_t heading[NPART];            /* where each is flying: turns, Q16 */
 /* How heavy each is: a heavy one drags more water along and is harder to
  * turn; the camera follows the heaviest. */
-static const uint8_t weight[NPART] = { 4, 3 };
+static const uint8_t weight[NPART] = { 4, 3, 1 };
 /* The middle of the sheet that is shown, the middle one of the particles'
  * space (Q8): where the letters are and where the camera looks at first.
  * Later it follows the particles. */
@@ -188,7 +190,7 @@ static void write_name(void)
 	age = 0;
 	hit_at = 0;
 	cam[0] = CAM_X;
-	cam[1] = CAM_Y;
+	cam[1] = CAM_Y - 128;                  /* (so that an LED looks at exactly one cell) */
 	birds_start();
 }
 
@@ -202,10 +204,11 @@ static void birds_start(void)
 {
 	static uint32_t turn;
 	turn += TMOS_GetSystemClock() * 2654435761u;       /* another way in every time */
-	for (int i = 0; i < NPART; i++) {
+	nparts = 1 + (int)((turn >> 9) % 3);               /* one, two or three of them */
+	for (int i = 0; i < nparts; i++) {
 		/* out of sight, a third of the way round from the last, give or take;
 		 * 34 to 46 cells out; flying at the letters, give or take 20 degrees */
-		uint32_t from = (turn >> 16) + (uint32_t)i * (65536 / NPART) + (uint32_t)dither() * 40;
+		uint32_t from = (turn >> 16) + (uint32_t)i * (65536u / (unsigned)nparts) + (uint32_t)dither() * 40;
 		int far = 34 + dither() * 12 / 256;
 		part[i][0] = CAM_X + isin16(from + 16384u) * far / 4;
 		part[i][1] = CAM_Y + isin16(from) * far / 4;
@@ -215,15 +218,15 @@ static void birds_start(void)
 
 static void birds_fly(uint32_t ticks, uint32_t dt)
 {
-	static const uint8_t pace[NPART][2] = { { 37, 23 }, { 53, 29 } };  /* periods, tenths of a second */
+	static const uint8_t pace[NPART][2] = { { 37, 23 }, { 53, 29 }, { 43, 19 } };  /* periods, tenths of a second */
 	if (ticks < HOLD_TICKS)                        /* the name is left alone at first */
 		return;
 	/* the first one to reach the letters lets the camera go */
-	for (int i = 0; i < NPART && !hit_at; i++)
-		if (abs(short_way(part[i][0] - CAM_X, PW << 8)) < 13 << 8 && abs(short_way(part[i][1] - CAM_Y, PH << 8)) < 6 << 8)
+	for (int i = 0; i < nparts && !hit_at; i++)
+		if (abs(short_way(part[i][0] - CAM_X, PW << 8)) < 16 << 8 && abs(short_way(part[i][1] - CAM_Y, PH << 8)) < 6 << 8)
 			hit_at = ticks;
 	uint32_t t = ticks * 41;                       /* turns of a second, Q16 (65536 / 1600) */
-	for (int i = 0; i < NPART; i++) {
+	for (int i = 0; i < nparts; i++) {
 		/* how hard it banks, in turns a second Q10: nothing most of the
 		 * time, hard for a moment (the fifth power of a slow swing, and
 		 * the cube of another) */
@@ -234,7 +237,7 @@ static void birds_fly(uint32_t ticks, uint32_t dt)
 		int bank = a5 + (b3 >> 1);                 /* up to 1.5 turns a second */
 		int fx = isin16(heading[i] + 16384u), fy = isin16(heading[i]);      /* forward, Q10 */
 		/* drawn to the other one: banks towards it, harder the more it is off to the side */
-		int o = (i + 1) % NPART;
+		int o = (i + 1) % nparts;
 		int ox = short_way(part[o][0] - part[i][0], PW << 8), oy = short_way(part[o][1] - part[i][1], PH << 8);
 		int side = (fx * (oy >> 4) - fy * (ox >> 4)) >> 10;                 /* cells to the left / right, Q4 */
 		int pull = 0;                              /* what draws it aside */
@@ -500,11 +503,23 @@ static void show(void)
 	 * read and until the particles have reached it (1.2 s after they set
 	 * off), then moving out a little over two seconds */
 	int since = hit_at ? (int)(age - hit_at) : 0;
-	int out = since >= 11200 ? 1024 : since * 1024 / 11200;
-	out = out * (2048 - out) / 1024;                       /* fast at first, slowing */
+	int out = since >= 8000 ? 1024 : since * 1024 / 8000;
+	out = out * out / 1024 * (3 * 1024 - 2 * out) / 1024;  /* setting off gently, and slowing at the end */
+	int fade = age >= 1600 || written == 2 ? 256 : (int)age * 256 / 1600;  /* the first time the name comes
+	                                                                          up out of the dark in a second */
+	if (age >= STIR_TICKS + LINGER) {                      /* at the end the camera comes back down */
+		int back = age >= STIR_TICKS + FADE_TICKS - 400 ? 1024
+		         : (int)(age - STIR_TICKS - LINGER) * 1024 / (FADE_TICKS - LINGER - 400);
+		back = back * back / 1024 * (3 * 1024 - 2 * back) / 1024;
+		out = out * (1024 - back) / 1024;
+	}
 	int cx = cam[0], cy = cam[1];                          /* looks at: cells, Q8 */
-	int zoom = 200 + (135 * out >> 10);                    /* cells an LED, Q8: close at first, the letters large */
-	uint32_t turn = (uint32_t)(since * 3 / 8 + (isin16(t / 17) * out >> 10)); /* slowly round, 4 degrees a second */
+	/* An LED a cell at first, so that the name is shown as the font has it.
+	 * Then up and a little round its own axis: to 1.5 cells an LED and 12
+	 * degrees. From there the LEDs at the ends look past the sheet. */
+	int zoom = 256 + (128 * out >> 10);                    /* cells an LED, Q8 */
+	uint32_t turn = (uint32_t)(2185 * out >> 10);
+	(void)t;
 	int ax = (zoom * isin16(turn + 16384)) >> 10;          /* one LED to the right, in cells Q8 */
 	int ay = (zoom * isin16(turn)) >> 10;
 
@@ -523,8 +538,11 @@ static void show(void)
 			int i1 = i + 1 < GW ? i + 1 : 0;
 			int v = 0;                                     /* the sheet is shown once: round it is nothing */
 			if (px >= (GW << 8) - 128 && px < (2 * GW << 8) - 128 && py >= (GH << 8) - 128 && py < (2 * GH << 8) - 128)
-				v = ink_look[((r0[i] * (256 - fx) + r0[i1] * fx) * (256 - fy)
-				            + (r1[i] * (256 - fx) + r1[i1] * fx) * fy) >> 16];
+			{
+				if (r0[i] | r0[i1] | r1[i] | r1[i1])
+					v = ink_look[((r0[i] * (256 - fx) + r0[i1] * fx) * (256 - fy)
+					            + (r1[i] * (256 - fx) + r1[i1] * fx) * fy) >> 16] * fade >> 8;
+			}
 			int level = (v * v + 127) / 255;               /* as seen -> light */
 			for (int k = 0; level; k++, level >>= 1)
 				if (level & 1) gray_back[k][x] |= (uint16_t)(1u << y);
@@ -536,7 +554,7 @@ static void show(void)
 	}
 	/* the particles: each on the one LED that looks at it */
 	int z2 = ax * ax + ay * ay;
-	for (int k = 0; k < NPART && age >= HOLD_TICKS && z2; k++) {
+	for (int k = 0; k < nparts && age >= HOLD_TICKS && age < STIR_TICKS && z2; k++) {
 		int dx = short_way(part[k][0] - cx, PW << 8), dy = short_way(part[k][1] - cy, PH << 8);
 		int x2 = (dx * ax + dy * ay) * 2 + LED_COLS * z2, y2 = (dy * ax - dx * ay) * 2 + LED_ROWS * z2;
 		if (x2 < 0 || y2 < 0)
@@ -560,19 +578,26 @@ static void fluid_frame(void)
 		dt = 160;
 	age += dt;
 	cam_clock += dt;
-	if (age >= STIR_TICKS + FADE_TICKS)
+	if (age >= STIR_TICKS + FADE_TICKS) {
 		write_name();
+		written = 2;                                       /* (it is there already: no coming up out of the dark) */
+	}
 	memcpy(part_was, part, sizeof(part));
 	birds_fly(age, dt);
-	if (age >= STIR_TICKS) {                               /* what is left goes dark */
+	if (age >= STIR_TICKS) {
+		/* the water comes to rest, and the ink goes back to where it was:
+		 * the name grows out of what is left of it */
+		memset(vel, 0, 2 * VN);
 		for (int y = 0; y < GH; y++) {
 			uint8_t *row = ink_row(y);
-			for (int x = 0; x < GW; x++)
-				row[x] = (uint8_t)(row[x] * 7 / 8);
+			for (int x = 0; x < GW; x++) {
+				int want = fluid_text[y][x] * 5 / 8, d = want - row[x];
+				row[x] = (uint8_t)(row[x] + (d > 0 ? (d + 15) / 16 : d < 0 ? -((-d + 15) / 16) : 0));
+			}
 		}
 	}
-	if (age >= HOLD_TICKS)
-		for (int i = 0; i < NPART; i++)
+	if (age >= HOLD_TICKS && age < STIR_TICKS)
+		for (int i = 0; i < nparts; i++)
 			push(part[i], part_was[i], weight[i]);
 #ifdef FLUID_TIMING
 	{
@@ -621,8 +646,8 @@ void fluid_start(void)
 	uint8_t *lent = life_lend_grid();
 	vel = (int8_t *)lent;
 	ink_lent = lent + 2 * VN;
-	write_name();
 	written = 1;
+	write_name();
 	last_clock = TMOS_GetSystemClock();
 	gray_on();
 	show();

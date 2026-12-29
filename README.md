@@ -40,18 +40,36 @@ to 45 (Swarm, Mandel) pictures a second.
 
 ## Buttons
 
-The board this was made on has two buttons. KEY2 is the one next to the USB
-socket.
+The board this was made on has two buttons. KEY1 is the one farthest from
+the USB socket, KEY2 the one next to it.
 
-| | In the reel | In a single effect |
-|---|---|---|
-| KEY1 tap | what the effect does with it | fire, pause, next place... (see the top of each `src/*.c`) |
-| KEY1 hold | **off**: the panel goes dark, the badge switches off when you let go. KEY1 wakes it. | varies |
-| KEY2 tap | another effect | another effect |
-| KEY2 hold 0.5 s | menu | menu |
-| KEY2 hold 2 s | bootloader, for flashing | bootloader |
+A tap on KEY1 does something in most scenes. It works in the reel too, on
+whichever scene is playing:
 
-In the menu, KEY1 and KEY2 step, holding KEY1 selects. The effects are under
+| Scene | KEY1 tap |
+|---|---|
+| Life | new random colony |
+| March | stop / continue the spinning |
+| Road | change speed (fast, faster, slow) |
+| Roto | switch between the wandering view and steady turning and zooming |
+| Swarm | take over the ship: it glides sideways and each tap turns it round |
+| Gasket | stop / continue |
+| Sponge | stop / continue |
+| Ship | shoot a light |
+| Skim | fire a pair of shots |
+| Bulb | fire a pair of shots |
+| Mandel | on to the next place |
+
+The other presses:
+
+| Press | What it does |
+|---|---|
+| KEY1 hold | In the reel: **off**. The panel goes dark and the badge switches off when you let go; KEY1 wakes it. In a scene started from the menu it keeps its own meaning where it has one: Life shows the brightness test bars, March steps through line teapot, solid teapot and cube. |
+| KEY2 tap | jumps to another scene |
+| KEY2 hold 0.5 s | back to the menu |
+| KEY2 hold 2 s | bootloader, for flashing |
+
+In the menu, KEY1 and KEY2 step, holding KEY1 selects. The scenes are under
 GAMES.
 
 ## Building

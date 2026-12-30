@@ -206,6 +206,11 @@ static void usb_rx(uint8_t *buf, uint16_t len)
 		show_picks = (uint8_t)n;
 		return;
 	}
+	if (len >= 4 && memcmp(buf, "strm", 4) == 0) {      /* see frame_out() in life.c */
+		extern volatile uint8_t stream_every;
+		stream_every = len > 4 ? buf[4] : 0;
+		return;
+	}
 	if (len >= 4 && memcmp(buf, "gdmp", 4) == 0) {      /* see gray_dump() in life.c */
 		extern volatile uint8_t gray_dump_request;
 		gray_dump_request = 1;
@@ -1155,6 +1160,7 @@ void handle_after_rx()
 
 int main()
 {
+	mem_paint();                           /* for measuring how much stack gets used: see life.c */
 #ifdef OTA_ENABLED
 	ReadImageFlag();
 #endif
@@ -1208,6 +1214,10 @@ int main()
 	memset(fb, 0, sizeof(fb));
 	fb_puts(BUILD_STAMP, sizeof(BUILD_STAMP), 4, 2);
 	DelayMs(1200);
+	/* ... and then three seconds of nothing, before it all begins. */
+	memset(fb, 0, sizeof(fb));
+	for (int i = 0; i < 3; i++)
+		DelayMs(1000);
 	play_splash(&spl, 0, 0, badge_cfg.splash_speedT);
 
 	load_bmlist();

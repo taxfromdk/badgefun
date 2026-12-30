@@ -27,6 +27,7 @@ void bulb_start(void);
 void mandel_start(void);
 void fluid_start(void);
 void link_start(void);
+void mem_paint(void);
 void julia_start(void);
 uint32_t link_pass_ticks(void);
 int  mandel_tour(uint32_t ticks);

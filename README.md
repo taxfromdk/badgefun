@@ -164,6 +164,24 @@ RAM is the tight resource. If you add state, check `_ebss` in the build
 kilobytes below the stack top at `0x2000b800`, or the badge restarts in a
 loop.
 
+## Watching the badge from a PC
+
+The badge can send every frame it shows, and once a second its own figures
+(its build, frames a second, how the time of a frame divides between
+drawing, working out the LED timing and sending, and how full its flash,
+RAM, stack and heap are), over USB.
+`tools/badgefun/viewer.py` passes them on to web browsers:
+
+    python3 tools/badgefun/viewer.py        # then open http://localhost:9000
+
+The page shows the panel (in the LED colour you pick) and the figures, and
+decides with a slider how many frames the badge sends: none (0), every one (1, to begin with) or one in N, up to 16. It is
+served on all network interfaces; `--host 127.0.0.1` keeps it to the PC. The
+page shows its own version and loads itself again when the page or
+`viewer.py` has been changed; `viewer.py` then starts itself again too. Sending a frame takes the badge
+about a millisecond. Needs the Python package `websockets`. The format is
+described at `frame_out()` in `src/life.c`.
+
 ## Licence and credits
 
 Apache License 2.0, like the firmware it is based on

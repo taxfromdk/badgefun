@@ -89,6 +89,7 @@ volatile uint16_t life_gray_it[8][LED_COLS / 2];       /* loop passes of 1/15 us
 uint32_t life_gray_out[LED_COLS / 2][2];               /* the column's own pin */
 uint32_t life_gray_mask[2];                            /* all LED pins      */
 
+#include "build_stamp.h"
 #include "gray_cal.h"                      /* gray_cal_it[n][k]: measured on-times */
 
 static const int16_t sintab[256] = {
@@ -434,8 +435,11 @@ static int show_fade(void)
 
 /* Show the frame drawn in gray_back: work out the port settings and on-time
  * for every period of every double column. */
+static void frame_out(uint32_t began);
+
 void gray_publish(void)
 {
+	uint32_t began = RTC_GetCycle32k();
 	int fade = show_fade();
 	for (int k = 0; k < 8; k++) {
 		for (int d = 0; d < LED_COLS / 2; d++) {
@@ -464,6 +468,7 @@ void gray_publish(void)
 			PFIC_EnableIRQ(TMR0_IRQn);
 		}
 	}
+	frame_out(began);
 }
 
 void gray_on(void)
@@ -687,21 +692,113 @@ static tmosTaskID fx_taskid = INVALID_TASK_ID;
 static void (*fx_frame)(void);
 static int fx_ms;
 
-/* Once a second, report over the USB serial port how many frames were drawn
- * and how long drawing one took (32768 Hz clock), to see where time goes. */
-static void fx_stats(uint32_t draw_cycles)
+/* ---- frames and figures out over USB ------------------------------------
+ *
+ * The USB command "strm" followed by one byte N makes the badge send the
+ * frames it shows to the PC: N = 1 every one, N = 5 every fifth, N = 0 (or
+ * no byte) none, which is how it starts. A frame goes out as 8 bytes
+ *    a5 5a 'F' 'R', frame number (2 bytes, low first), fade (0..255, the
+ *    reel's fading between scenes: of 255), scene (place in the reel, 255
+ *    outside it)
+ * and then gray_back as it is, 8 bit-planes of 44 columns of 16 bits, 704
+ * bytes: bit y of plane k of column x is bit k of the light (0..255) of
+ * the LED in column x, row y. Nothing is copied or converted for it. If
+ * nobody takes the frames (30 in a row not sent) the sending stops.
+ *
+ * Once a second, sending or not, a line of text with what the last second
+ * was like (times in microseconds, averaged over its frames):
+ *    stat fx=<effect> fps=<frames shown> v=<build> up=<seconds since start>
+ *    scene=<place in the reel, -1 outside> draw=<from one frame shown to
+ *    the next begun: drawing, and waiting for the frame timer> pub=<working
+ *    out the LED timing> usb=<sending the frame> maxf=<longest frame>
+ *    sent=<frames sent> fail=<frames not sent> every=<N>
+ *    flash=<bytes of flash used> fmax=<of how many> code=<bytes of RAM
+ *    holding code that has to run fast> vars=<RAM for variables>
+ *    heap=<RAM handed out by malloc> stk=<the most stack used so far>
+ *    rmax=<RAM in all>
+ * draw + pub + usb is the time of a frame. What is left of rmax after code,
+ * vars, heap and stk has never been used. The stack's high mark is found by
+ * filling the free memory with a pattern at the start (mem_paint(), called
+ * first thing in main) and looking how much of it is still there. tools/badgefun/viewer.py reads
+ * all this and shows it in a web browser. */
+volatile uint8_t stream_every;
+static uint8_t  st_fails;                  /* frames not sent, in a row      */
+static uint16_t st_seq, st_frames, st_sent, st_failed;
+static uint32_t st_end, st_draw, st_pub, st_usb, st_maxf, st_told;
+
+#define CYC_US(c) ((unsigned long)((c) * 15625u / 512u))   /* 32768 Hz cycles -> microseconds */
+
+extern char _ebss[], _eusrstack[], _data_lma[], _data_vma[], _edata[], _highcode_vma_end[];
+extern void *_sbrk(ptrdiff_t incr);
+#define RAM_START 0x20003800u
+#define FLASH_SIZE (448u * 1024)
+#define PAINT 0x5afe5afeu
+
+void mem_paint(void)
 {
-	static uint32_t frames, draw_sum, last;
-	frames++;
-	draw_sum += draw_cycles;
+	uint32_t *top = (uint32_t *)__builtin_frame_address(0) - 16;
+	for (uint32_t *p = (uint32_t *)_ebss; p < top; p++)
+		*p = PAINT;
+}
+
+/* The most stack used so far, in bytes. */
+static unsigned stack_peak(void)
+{
+	uint32_t *p = (uint32_t *)(((uintptr_t)_sbrk(0) + 3) & ~(uintptr_t)3);
+	while (p < (uint32_t *)_eusrstack && *p == PAINT)
+		p++;
+	return (unsigned)(_eusrstack - (char *)p);
+}
+
+static void frame_out(uint32_t began)
+{
+	uint32_t shown = RTC_GetCycle32k();
+	st_seq++;
+	if (stream_every && st_seq % stream_every == 0) {
+		int fade = show_fade();
+		uint8_t head[8] = { 0xa5, 0x5a, 'F', 'R', (uint8_t)st_seq, (uint8_t)(st_seq >> 8),
+		                    (uint8_t)(fade > 255 ? 255 : fade), (uint8_t)(show_on ? show_idx : 255) };
+		if (cdc_tx_fast(head, sizeof(head), 3000) == 0
+		    && cdc_tx_fast((uint8_t *)gray_back, sizeof(gray_back), 3000) == 0) {
+			st_sent++;
+			st_fails = 0;
+		} else {
+			st_failed++;
+			if (++st_fails >= 30)
+				stream_every = 0;
+		}
+	}
+	uint32_t end = RTC_GetCycle32k();
+	if (began - st_end < 65536u) {                         /* (not the first, not over the clock's wrap) */
+		st_frames++;
+		st_draw += began - st_end;
+		st_pub += shown - began;
+		st_usb += end - shown;
+		if (end - st_end > st_maxf) st_maxf = end - st_end;
+	}
+	st_end = end;
+
 	uint32_t now = TMOS_GetSystemClock();
-	if (now - last >= 1600) {
-		char msg[48];
-		int n = snprintf(msg, sizeof(msg), "fx=%p fps=%lu draw_us=%lu\r\n",
-				(void *)fx_frame, (unsigned long)frames,
-				(unsigned long)((draw_sum / frames) * 15625 / 512));
-		cdc_tx_poll((uint8_t *)msg, n, 2);
-		frames = 0; draw_sum = 0; last = now;
+	if (now - st_told >= 1600) {
+		char msg[128];
+		uint32_t n = st_frames ? st_frames : 1;
+		int len = snprintf(msg, sizeof(msg),
+				"stat fx=%p fps=%u v=%s up=%lu scene=%d draw=%lu pub=%lu usb=%lu maxf=%lu sent=%u fail=%u every=%u",
+				(void *)fx_frame, st_frames, BUILD_STAMP + 2, (unsigned long)(now / 1600),
+				show_on ? show_idx : -1, CYC_US(st_draw / n), CYC_US(st_pub / n), CYC_US(st_usb / n),
+				CYC_US(st_maxf), st_sent, st_failed, stream_every);
+		if (cdc_tx_fast((uint8_t *)msg, len, 2000) == 0) {
+			len = snprintf(msg, sizeof(msg), " flash=%u fmax=%u code=%u vars=%u heap=%u stk=%u rmax=%u\r\n",
+					(unsigned)((uintptr_t)_data_lma + (_edata - _data_vma)), FLASH_SIZE,
+					(unsigned)((uintptr_t)_highcode_vma_end - RAM_START), (unsigned)(_ebss - _highcode_vma_end),
+					(unsigned)((char *)_sbrk(0) - _ebss), stack_peak(),
+					(unsigned)((uintptr_t)_eusrstack - RAM_START));
+			cdc_tx_fast((uint8_t *)msg, len, 2000);
+		}
+		st_frames = st_sent = st_failed = 0;
+		st_draw = st_pub = st_usb = st_maxf = 0;
+		st_told = now;
+		st_end = RTC_GetCycle32k();                        /* the telling is not part of the next frame */
 	}
 }
 
@@ -734,13 +831,11 @@ static uint16_t fx_task(tmosTaskID id, uint16_t events)
 {
 	if (events & EVT_TICK) {
 		if (fx_frame) {
-			uint32_t t0 = RTC_GetCycle32k();
 			fx_frame();
 			if (gray_dump_request) {
 				gray_dump_request = 0;
 				gray_dump();
 			}
-			fx_stats(RTC_GetCycle32k() - t0);
 			if (!show_check())
 				tmos_start_task(fx_taskid, EVT_TICK, MS_TO_TMOS(fx_ms));
 		}

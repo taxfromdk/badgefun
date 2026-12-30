@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Badge viewer</title>
+<style>
+  :root {
+    --bg: #0e0f11; --panel: #17191c; --line: #2a2d32; --text: #e6e3dc; --dim: #8b8f97;
+    --led: 255, 176, 64; --ok: #6fcf7f; --warn: #f0b24a; --bad: #ef6b5e;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font-size: 15px; line-height: 1.4; }
+  main { max-width: 1200px; margin: 0 auto; padding: 20px 16px 40px; }
+  header { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+  h1 { font-size: 18px; font-weight: 600; margin: 0; }
+  #state { color: var(--dim); }
+  #state b { font-weight: 600; }
+  #pagever { margin-left: auto; color: var(--dim); font-size: 13px; font-variant-numeric: tabular-nums; }
+  .screen { background: #050505; border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
+  canvas { display: block; width: 100%; height: auto; aspect-ratio: 44 / 11; }
+  .under { display: flex; gap: 22px; flex-wrap: wrap; align-items: baseline; margin: 10px 2px 0; color: var(--dim); }
+  .under b { color: var(--text); font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .cells { display: grid; gap: 16px; }
+  .cell-head { margin-bottom: 6px; }
+  .cell-head span { display: block; }
+  .cell-head span:last-child { color: var(--dim); font-size: 13px; font-variant-numeric: tabular-nums; }
+  .battery { display: flex; align-items: center; }
+  .battery .body { flex: 1; height: 26px; border: 2px solid #5a5f68; border-radius: 6px; padding: 2px; display: flex; gap: 2px; background: #0a0a0a; }
+  .battery .tip { width: 5px; height: 12px; background: #5a5f68; border-radius: 0 3px 3px 0; }
+  .battery i { display: block; height: 100%; border-radius: 2px; min-width: 0; }
+  .parts { display: flex; gap: 14px; flex-wrap: wrap; color: var(--dim); font-size: 13px; margin-top: 6px; }
+  .parts span::before { content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 6px; background: var(--c); }
+  .bar { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin: 14px 0 18px; }
+  input[type=range] { width: 220px; accent-color: #ffd08a; }
+  #everytext { min-width: 150px; font-variant-numeric: tabular-nums; }
+  label.n { color: var(--dim); display: inline-flex; align-items: center; gap: 8px; }
+  input:focus-visible { outline: 2px solid #ffd08a; outline-offset: 2px; }
+  .colours { display: inline-flex; align-items: center; gap: 8px; }
+  .sw { width: 22px; height: 22px; border-radius: 50%; border: 2px solid var(--bg); outline: 1px solid var(--line); padding: 0; cursor: pointer; }
+  .sw[aria-pressed="true"] { outline: 2px solid var(--text); }
+  .sw:focus-visible { outline: 2px solid #ffd08a; }
+  input[type=color] { width: 34px; height: 28px; padding: 0; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); cursor: pointer; }
+  .scene { margin-left: auto; color: var(--dim); }
+  .scene b { color: var(--text); font-weight: 600; text-transform: capitalize; }
+  .groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  h2 { font-size: 12px; letter-spacing: .06em; text-transform: uppercase; color: var(--dim); margin: 0 0 10px; font-weight: 600; }
+  dl { display: grid; grid-template-columns: 1fr auto; gap: 6px 16px; margin: 0; }
+  dt { color: var(--dim); }
+  dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .big { font-size: 30px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .big small { font-size: 14px; color: var(--dim); font-weight: 400; margin-left: 6px; }
+  .split { display: flex; height: 10px; border-radius: 5px; overflow: hidden; background: #0a0a0a; margin: 12px 0 8px; gap: 2px; }
+  .split i { display: block; height: 100%; min-width: 0; }
+  .c-draw { background: #6aa6e8; } .c-pub { background: #c58be0; } .c-usb { background: #f0b24a; }
+  .key { display: flex; gap: 14px; flex-wrap: wrap; color: var(--dim); font-size: 13px; margin-bottom: 12px; }
+  .key span::before { content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 6px; }
+  .key .k-draw::before { background: #6aa6e8; } .key .k-pub::before { background: #c58be0; } .key .k-usb::before { background: #f0b24a; }
+  #spark { width: 100%; height: 48px; display: block; margin-top: 10px; }
+  .cap { color: var(--dim); font-size: 13px; margin-top: 4px; }
+  .note { color: var(--dim); font-size: 13px; margin-top: 16px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Badge viewer</h1>
+    <span id="state">connecting…</span>
+    <span id="pagever" title="When the page or viewer.py was last changed. The page loads itself again when there is a newer one.">viewer {{VERSION}}</span>
+  </header>
+
+  <div class="screen"><canvas id="panel" width="1320" height="330" role="img" aria-label="What the badge's 44 by 11 LED panel shows"></canvas></div>
+
+  <div class="under" aria-live="off">
+    <span><b id="ver2">–</b></span>
+    <span><b id="fps2">–</b> frames a second on the badge</span>
+  </div>
+
+  <div class="bar">
+    <label class="n" for="every">Frames sent</label>
+    <input type="range" id="every" min="0" max="16" step="1" value="1" list="ticks" aria-describedby="everytext">
+    <datalist id="ticks"><option value="0"><option value="1"><option value="4"><option value="8"><option value="12"><option value="16"></datalist>
+    <output id="everytext" for="every">every frame</output>
+    <span class="colours" role="group" aria-label="Colour of the LEDs">
+      <button type="button" class="sw" data-c="#ffb040" style="background:#ffb040" aria-label="Amber"></button>
+      <button type="button" class="sw" data-c="#ff3b30" style="background:#ff3b30" aria-label="Red"></button>
+      <button type="button" class="sw" data-c="#4cd964" style="background:#4cd964" aria-label="Green"></button>
+      <button type="button" class="sw" data-c="#3b9dff" style="background:#3b9dff" aria-label="Blue"></button>
+      <button type="button" class="sw" data-c="#ff5fd0" style="background:#ff5fd0" aria-label="Pink"></button>
+      <button type="button" class="sw" data-c="#f4f4f0" style="background:#f4f4f0" aria-label="White"></button>
+      <label class="n">other <input type="color" id="colour" value="#ffb040" aria-label="Any other colour for the LEDs"></label>
+    </span>
+    <span class="scene">Scene: <b id="scene">–</b></span>
+  </div>
+
+  <div class="groups">
+    <section>
+      <h2>Badge, last second</h2>
+      <div class="big"><span id="fps">–</span><small>frames a second</small></div>
+      <div class="split" aria-hidden="true"><i class="c-draw" id="b-draw"></i><i class="c-pub" id="b-pub"></i><i class="c-usb" id="b-usb"></i></div>
+      <div class="key"><span class="k-draw">drawing</span><span class="k-pub">LED timing</span><span class="k-usb">sending</span></div>
+      <dl>
+        <dt>Drawing, and waiting for the frame timer</dt><dd id="draw">–</dd>
+        <dt>Working out the LED timing</dt><dd id="pub">–</dd>
+        <dt>Sending the frame over USB</dt><dd id="usb">–</dd>
+        <dt>Longest frame</dt><dd id="maxf">–</dd>
+        <dt>Frames sent / not sent</dt><dd id="sent">–</dd>
+        <dt>Firmware, running for</dt><dd id="ver">–</dd>
+      </dl>
+      <canvas id="spark" width="1000" height="96" role="img" aria-label="Frames a second over the last two minutes"></canvas>
+      <div class="cap" id="sparkcap">Frames a second over the last two minutes</div>
+    </section>
+    <section>
+      <h2>Memory</h2>
+      <div class="cells" id="mem"><span style="color:var(--dim)">waiting for the badge's report</span></div>
+    </section>
+    <section>
+      <h2>Link</h2>
+      <div class="big"><span id="rx">–</span><small>frames a second shown here</small></div>
+      <dl style="margin-top:12px">
+        <dt>Arriving at the PC</dt><dd id="pcfps">–</dd>
+        <dt>USB traffic</dt><dd id="bytes">–</dd>
+        <dt>Frames missing here</dt><dd id="lost">–</dd>
+        <dt>Stream lost its place</dt><dd id="resync">–</dd>
+        <dt>Serial port</dt><dd id="port">–</dd>
+        <dt>Pages open</dt><dd id="pages">–</dd>
+      </dl>
+    </section>
+  </div>
+  <p class="note">The picture is the frame as the badge drew it, with the reel's fading applied. The real panel adds its own unevenness in brightness, which is not shown.</p>
+</main>
+
+<script>
+const COLS = 44, ROWS = 11;
+const $ = id => document.getElementById(id);
+const panel = $("panel"), ctx = panel.getContext("2d");
+
+// what the eye makes of the light of an LED (0..255): its square root
+let shade = [], unlit = "#15120c", lastView = null;
+function setColour(hex, keep) {
+  const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+  shade = Array.from({length: 256}, (_, l) => l ? `rgba(${r}, ${g}, ${b}, ${(0.06 + 0.94 * Math.sqrt(l / 255)).toFixed(3)})` : null);
+  unlit = `rgb(${Math.round(8 + r * 0.05)}, ${Math.round(8 + g * 0.05)}, ${Math.round(8 + b * 0.05)})`;
+  $("colour").value = hex;
+  document.querySelectorAll(".sw").forEach(s => s.setAttribute("aria-pressed", s.dataset.c === hex));
+  if (keep) try { localStorage.setItem("badge-colour", hex); } catch (e) {}
+  lastView ? drawFrame(lastView) : blank();
+}
+
+function drawFrame(view) {
+  lastView = view;
+  const fade = view.getUint8(6) / 255;
+  const cell = panel.width / COLS, r = cell * 0.36;
+  ctx.fillStyle = "#050505";
+  ctx.fillRect(0, 0, panel.width, panel.height);
+  for (let x = 0; x < COLS; x++) {
+    const col = [];
+    for (let k = 0; k < 8; k++) col.push(view.getUint16(8 + 2 * (k * COLS + x), true));
+    for (let y = 0; y < ROWS; y++) {
+      let level = 0;
+      for (let k = 0; k < 8; k++) level |= ((col[k] >> y) & 1) << k;
+      level = Math.round(level * fade);
+      ctx.fillStyle = shade[level] || unlit;
+      ctx.beginPath();
+      ctx.arc((x + 0.5) * cell, (y + 0.5) * cell, r, 0, 6.2832);
+      ctx.fill();
+    }
+  }
+}
+
+function blank() {
+  ctx.fillStyle = "#050505";
+  ctx.fillRect(0, 0, panel.width, panel.height);
+  const cell = panel.width / COLS;
+  ctx.fillStyle = unlit;
+  for (let x = 0; x < COLS; x++) for (let y = 0; y < ROWS; y++) {
+    ctx.beginPath(); ctx.arc((x + 0.5) * cell, (y + 0.5) * cell, cell * 0.36, 0, 6.2832); ctx.fill();
+  }
+}
+let saved = null;
+try { saved = localStorage.getItem("badge-colour"); } catch (e) {}
+setColour(/^#[0-9a-f]{6}$/.test(saved || "") ? saved : "#ffb040", false);
+document.querySelectorAll(".sw").forEach(s => s.onclick = () => setColour(s.dataset.c, true));
+$("colour").oninput = e => setColour(e.target.value, true);
+
+let ws, every = 1, told = null, lastSeq = null, shown = 0, lost = 0, lostTotal = 0, pending = null;
+const history = [];
+
+const ms = us => (us / 1000).toFixed(us < 10000 ? 2 : 1) + " ms";
+function clock(s) {
+  const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
+  return (h ? h + " h " : "") + (h || m ? m + " min " : "") + (s % 60) + " s";
+}
+
+function buttons() {
+  $("every").value = Math.min(every, 16);
+  $("everytext").textContent = every === 0 ? "0: none" : every === 1 ? "1: every frame" : `1/${every}: one frame in ${every}`;
+}
+function ask(n) {
+  every = n; lastSeq = null; buttons();
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify({every: n}));
+}
+$("every").oninput = e => ask(+e.target.value);
+
+const kB = b => b >= 10240 ? (b / 1024).toFixed(0) + " kB" : b >= 1024 ? (b / 1024).toFixed(1) + " kB" : b + " bytes";
+const level = f => f < 0.7 ? "#6fcf7f" : f < 0.9 ? "#f0b24a" : "#ef6b5e";
+
+// one battery: parts = [[name, bytes, colour], ...] filling it from the left, of `total` bytes
+function battery(title, parts, total, note) {
+  const used = parts.reduce((a, p) => a + p[1], 0), f = used / total;
+  const one = parts.length === 1;
+  return `<div><div class="cell-head"><span>${title}</span><span>${kB(used)} of ${kB(total)} used, ${kB(total - used)} free</span></div>
+    <div class="battery" role="img" aria-label="${title}: ${Math.round(100 * f)} percent used">
+      <div class="body">${parts.map(p => `<i style="width:${100 * p[1] / total}%;background:${one ? level(f) : p[2]}"></i>`).join("")}</div><div class="tip"></div></div>
+    <div class="parts">${one ? "" : parts.map(p => `<span style="--c:${p[2]}">${p[0]} ${kB(p[1])}</span>`).join("")}${note ? `<em style="font-style:normal;color:${level(f)}">${note}</em>` : ""}</div></div>`;
+}
+
+function onMemory(s) {
+  if (s.rmax === undefined) return;
+  const work = s.rmax - s.code - s.vars, f = (s.heap + s.stk) / work;
+  $("mem").innerHTML =
+    battery("Flash (program)", [["program", s.flash, ""]], s.fmax, Math.round(100 * s.flash / s.fmax) + " % full") +
+    battery("RAM, fixed at build time", [["code kept in RAM for speed", s.code, "#6aa6e8"], ["variables", s.vars, "#c58be0"]], s.rmax,
+            Math.round(100 * (s.code + s.vars) / s.rmax) + " % of all RAM") +
+    battery("RAM left for stack and heap", [["stack, the most so far", s.stk, "#f0b24a"], ["heap", s.heap, "#4cc7c0"]], work,
+            Math.round(100 * f) + " % used at the worst");
+}
+
+function onStat(s) {
+  told = s.every;
+  $("ver2").textContent = "V " + s.v;
+  $("fps2").textContent = s.fps;
+  onMemory(s);
+  $("fps").textContent = s.fps;
+  $("draw").textContent = ms(s.draw); $("pub").textContent = ms(s.pub); $("usb").textContent = ms(s.usb);
+  $("maxf").textContent = ms(s.maxf);
+  $("sent").textContent = s.sent + " / " + s.fail;
+  $("sent").style.color = s.fail ? "var(--warn)" : "";
+  $("ver").textContent = "V " + s.v + ", " + clock(s.up);
+  $("scene").textContent = s.name || (s.scene < 0 ? "outside the reel" : "number " + s.scene);
+  const sum = s.draw + s.pub + s.usb || 1;
+  for (const k of ["draw", "pub", "usb"]) $("b-" + k).style.width = (100 * s[k] / sum) + "%";
+  history.push(s.fps); if (history.length > 120) history.shift();
+  spark();
+}
+
+function spark() {
+  const c = $("spark"), g = c.getContext("2d"), w = c.width, h = c.height;
+  g.clearRect(0, 0, w, h);
+  const top = Math.max(30, ...history) * 1.1;
+  g.strokeStyle = "#2a2d32"; g.lineWidth = 1;
+  g.beginPath(); g.moveTo(0, h - 0.5); g.lineTo(w, h - 0.5); g.stroke();
+  g.strokeStyle = "#ffd08a"; g.lineWidth = 2; g.lineJoin = "round";
+  g.beginPath();
+  history.forEach((v, i) => {
+    const x = w - (history.length - 1 - i) * (w / 119), y = h - 2 - (v / top) * (h - 6);
+    i ? g.lineTo(x, y) : g.moveTo(x, y);
+  });
+  g.stroke();
+  $("sparkcap").textContent = "Frames a second over the last two minutes (top of the chart: " + Math.round(top) + ")";
+}
+
+const VERSION = "{{VERSION}}";
+function onLink(l) {
+  if (l.page && l.page !== VERSION) { location.reload(); return; }
+  $("pcfps").textContent = l.frames + " frames a second";
+  $("bytes").textContent = (l.bytes / 1000).toFixed(1) + " kB a second";
+  $("resync").textContent = l.resyncs + (l.resyncs === 1 ? " time" : " times");
+  $("port").textContent = l.port || "badge not found";
+  $("pages").textContent = l.pages;
+  $("rx").textContent = shown; shown = 0;
+  lostTotal += lost;
+  $("lost").textContent = lost + " this second, " + lostTotal + " in all"; lost = 0;
+  if (l.want !== every) { every = l.want; lastSeq = null; buttons(); }
+  $("state").innerHTML = l.port
+    ? (told === 0 || every === 0 ? "connected to the badge, <b>not sending frames</b>" : "connected to the badge")
+    : "<b style='color:var(--warn)'>no badge on USB</b> – looking for it";
+  if (!l.port) { $("fps").textContent = "–"; $("fps2").textContent = "–"; }
+}
+
+function onFrame(buf) {
+  const view = new DataView(buf);
+  if (buf.byteLength !== 712 || view.getUint32(0) !== 0xa55a4652) return;
+  const seq = view.getUint16(4, true);
+  if (lastSeq !== null && every > 0) {
+    const gap = (seq - lastSeq) & 0xffff;
+    if (gap > every && gap < 2000) lost += Math.round(gap / every) - 1;
+  }
+  lastSeq = seq;
+  shown++;
+  if (!pending) requestAnimationFrame(() => { drawFrame(pending); pending = null; });
+  pending = view;
+}
+
+function connect() {
+  ws = new WebSocket(`ws://${location.hostname}:${(+location.port || 80) + 1}`);
+  ws.binaryType = "arraybuffer";
+  ws.onmessage = e => {
+    if (typeof e.data !== "string") return onFrame(e.data);
+    const m = JSON.parse(e.data);
+    if (m.type === "stat") onStat(m); else if (m.type === "link") onLink(m);
+  };
+  ws.onclose = () => {
+    $("state").innerHTML = "<b style='color:var(--bad)'>viewer.py is not answering</b> – trying again";
+    lastSeq = null;
+    setTimeout(connect, 1000);
+  };
+}
+buttons();
+connect();
+</script>
+</body>
+</html>

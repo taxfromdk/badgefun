@@ -230,7 +230,11 @@ class Badge:
         last = time.monotonic()
         while True:
             await asyncio.sleep(1)
-            if [os.path.getmtime(f) for f in WATCHED] != STARTED:   # this program has been changed: start as the new one
+            try:
+                changed = [os.path.getmtime(f) for f in WATCHED] != STARTED
+            except OSError:                 # a file is being replaced just now (git, an editor): look again
+                changed = False
+            if changed:                     # this program has been changed: start as the new one
                 self.close()
                 os.execv(sys.executable, [sys.executable, SELF] + sys.argv[1:])
             if self.fd is None:

@@ -2,6 +2,15 @@
 
 Real-time graphics on an 11 × 44 LED name badge.
 
+![The reel, as the badge sends it out: one round of 84 seconds](docs/reel.gif)
+
+Nothing in it is a recording that the badge plays back: every frame is worked
+out on the badge as it is shown, by a 60 MHz chip with 32 KB of RAM, and
+parts of it are drawn by chance, so no two rounds are alike. The fireworks,
+the particles in the fluid, the turns of the ship and the cells of Life come
+out differently every time. (The picture above is one round, as the badge
+sent its frames to a PC.)
+
 The badge is the cheap Bluetooth "LED name badge" built around a WCH CH582M
 chip, the one [FOSSASIA's Badge Magic](https://github.com/fossasia/badgemagic-firmware)
 firmware runs on. This is a fork of that firmware. Everything it could do is

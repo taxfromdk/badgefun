@@ -35,6 +35,12 @@ games); on top of it the badge now draws 3D scenes, fractals and a small
 shooter by itself, in grey levels, and plays them as a reel when it is
 switched on.
 
+It can also send every frame to a PC over USB, where a small server shows
+them live in a web browser together with the badge's own performance
+figures (frames per second, where the time goes, memory): see
+[Watching the badge from a PC](#watching-the-badge-from-a-pc). And it can
+be reflashed over USB without touching the button.
+
 > **Warning.** Flashing replaces the badge's factory firmware, and a build
 > for the wrong board can leave the display dark. Read
 > [README.upstream.md](README.upstream.md) first: it explains how to tell

@@ -852,14 +852,19 @@ static int fx_ms;
  *
  * The USB command "strm" followed by one byte N makes the badge send the
  * frames it shows to the PC: N = 1 every one, N = 5 every fifth, N = 0 (or
- * no byte) none, which is how it starts. A frame goes out as 8 bytes
- *    a5 5a 'F' 'R', frame number (2 bytes, low first), fade (0..255, the
+ * no byte) none, which is how it starts. A frame goes out as 12 bytes
+ *    a5 5a 'F' 'Z', frame number (2 bytes, low first), fade (0..255, the
  *    reel's fading between scenes: of 255), scene (place in the reel, 255
- *    outside it)
- * and then gray_back as it is, 8 bit-planes of 44 columns of 16 bits, 704
- * bytes: bit y of plane k of column x is bit k of the light (0..255) of
- * the LED in column x, row y. Nothing is copied or converted for it. If
- * nobody takes the frames (30 in a row not sent) the sending stops.
+ *    outside it), when it was shown (4 bytes, low first: milliseconds
+ *    since the badge started)
+ * and then gray_back, 8 bit-planes of 44 columns of 16 bits (bit y of plane
+ * k of column x is bit k of the light, 0..255, of the LED in column x, row
+ * y): first the low bytes of all 352 columns, then the high bytes, each
+ * half packed by itself into runs. A byte c below 128: the c + 1 bytes
+ * that follow, as they are. A byte c from 128 up: the next byte, c - 125
+ * times (3 to 130). There is no length: whoever unpacks stops at 704
+ * bytes. If nobody takes the frames (30 in a row not sent) the sending
+ * stops.
  *
  * Once a second, sending or not, a line of text with what the last second
  * was like (times in microseconds, averaged over its frames):

@@ -167,21 +167,76 @@ loop.
 
 ## Watching the badge from a PC
 
-The badge can send every frame it shows, and once a second its own figures
-(its build, frames a second, how the time of a frame divides between
-drawing, working out the LED timing and sending, and how full its flash,
-RAM, stack and heap are), over USB.
-`tools/badgefun/viewer.py` passes them on to web browsers:
+The badge can send out every frame it shows, and once a second its own
+figures, over the same USB cable it is flashed through. A small server on
+the PC passes them on to any number of web browsers:
 
+    badge --USB serial--> viewer.py --WebSocket, port 9001--> browsers
+                              |
+                              +-- the page itself, port 9000
+
+### Setting it up
+
+    pip install websockets
     python3 tools/badgefun/viewer.py        # then open http://localhost:9000
 
-The page shows the panel (in the LED colour you pick) and the figures, and
-decides with a slider how many frames the badge sends: none (0), every one (1, to begin with) or one in N, up to 16. It is
-served on all network interfaces; `--host 127.0.0.1` keeps it to the PC. The
-page shows its own version and loads itself again when the page or
-`viewer.py` has been changed; `viewer.py` then starts itself again too. Sending a frame takes the badge
-about a millisecond. Needs the Python package `websockets`. The format is
-described at `frame_out()` in `src/life.c`.
+That is all: `viewer.py` finds the badge by itself (the first
+`/dev/ttyACM*`) and finds it again after flashing or unplugging. On Linux
+the user needs access to the serial port (the group `dialout` on most
+systems). The page is served on all network interfaces, so a phone or
+another PC on the same network can open `http://<this PC>:9000` too.
+
+| Option | For |
+|---|---|
+| `--host 127.0.0.1` | keeping the page to this PC |
+| `--http 8000` | another port for the page; the WebSocket takes the one after it |
+| `--port /dev/ttyACM1` | a badge on another serial port |
+
+### What the page shows
+
+- **The panel**, 44 by 11, in the LED colour you pick, with the name of the
+  scene and the badge's build and frames a second below it. Frames are
+  played by the badge's own clock, a tenth of a second behind, so they come
+  as evenly as the badge showed them however unevenly they arrive.
+- **Frames sent**, a slider: 0 for none, 1 for every frame (to begin with),
+  N for one in N, up to 16. The choice is the badge's to carry out, and it
+  holds for all pages that are open. With no page open the badge sends
+  nothing, so nothing is lost by leaving the server running.
+- **Badge, last second**: frames a second, and how the time of a frame
+  divides between drawing, working out the LED timing and sending.
+- **Memory**: bars for flash, RAM (code, variables, heap, stack) as the
+  badge reports them.
+- **Link**: bytes a second, how small the frames were packed, frames lost,
+  and how far behind the badge the picture is played.
+
+The page carries its own version and loads itself again when the page or
+`viewer.py` has been changed; `viewer.py` then starts itself again too, so
+both can be worked on while they run.
+
+`tools/badgefun/reel.py` makes the reel play only some scenes, without
+flashing: `reel.py rocket ship` for those two in a loop, `reel.py` for all
+again.
+
+### What goes over the wire
+
+Sending is off until the PC asks for it with the four bytes `strm` and one
+more: 0 for nothing, N for every N-th frame. From the badge come, mixed:
+
+- once a second, sending or not, a line of text, `stat` followed by
+  `name=value` pairs: the figures;
+- frames: `a5 5a 'F' 'Z'`, the frame's number (2 bytes), how far the fade
+  between scenes is, the scene's place in the reel, and when it was shown
+  in milliseconds since the badge started (4 bytes); then the 704 bytes of
+  the eight bit-planes (first the low byte of each of their 352 columns,
+  then the high bytes), run-length packed. A byte c below 128 says that
+  c + 1 bytes follow as they are; one from 128 up says that the next byte
+  stands for c - 125 of itself. See `frame_out()` in `src/life.c` and
+  `unpack()` in `viewer.py`.
+
+Packed, a frame is on average a third of its size (from 3 % for a black
+panel to 82 % for Gasket), but packing costs the badge 2 to 5 ms a frame,
+so the frame rates are lower while a page watches. With the slider at 0
+they are what they are without the PC.
 
 ## Licence and credits
 

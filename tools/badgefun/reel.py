@@ -11,7 +11,7 @@ import os
 import sys
 import tty
 
-NAMES = ["fluid", "picture", "life", "teapot", "swarm", "gasket", "mandel", "ship", "link", "white", "black"]
+NAMES = ["fluid", "picture", "rocket", "life", "teapot", "swarm", "gasket", "mandel", "ship", "link", "white", "black"]
 
 
 def main():

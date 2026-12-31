@@ -31,10 +31,11 @@ switched on.
 | Ship | The same sponge from a ship that weaves, rolls and fires pairs of lights that bounce off the walls. |
 | Skim | A flight low over a single Menger cube. Shots fall toward it and bounce. |
 | Bulb | The same over a ball cut from a Menger sponge that slowly warps. |
+| Rocket | Fireworks over a ground of grid lines, seen by a hand-held camera under a few stars: one rocket (sometimes two or three) has its fuse glow, climbs leaning some way leaving glows in the air, and bursts into parts that may burst again, up to four times; every burst lights up the whole picture. Each round is drawn anew: how many parts, how long they burn, which glimmer, which are duds. |
 | Mandel | Dives into two places of the Mandelbrot set, spinning. |
 | Julia | Julia sets, turning slowly: from the plain disc of c = 0 the parameter glides to two well known values (Douady's rabbit, then strings of swirls that fill the panel's width) and back, in twelve seconds. |
 | Link | The address of this repository rolling by, right to left. |
-| Show | The reel: all of the above except Road, Sponge, Skim, Bulb and Julia, each for a fixed time, in this order: Fluid 8 seconds (the name and the stirring), Picture 9 (its tour once), Life 9, Teapot 6, Swarm 8, Gasket 6, Mandel 12 (6 at each of its two places), Ship 9, Link 11 (one pass): 78 seconds in all. Each fades out and the next in. All but Fluid, Picture and Link pick up where they left off. |
+| Show | The reel: all of the above except Road, Sponge, Skim, Bulb and Julia, each for a fixed time, in this order: Fluid 8 seconds (the name and the stirring), Picture 9 (its tour once), Rocket 4 to 12 (one round of fireworks), Life 9, Teapot 6, Swarm 8, Gasket 6, Mandel 12 (6 at each of its two places), Ship 9, Link 11 (one pass): some 86 seconds in all. After switching on it opens, once, with three seconds of White (every LED lit) and three of Black. Each fades out and the next in. All but Fluid, Picture, Rocket and Link pick up where they left off. |
 | Cal | Three test screens for judging the grey levels. |
 
 The badge starts in **Show**. All of it is fixed-point arithmetic on a

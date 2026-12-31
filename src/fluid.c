@@ -39,7 +39,7 @@
  * written afresh.
  *
  *   KEY1 short : write the name afresh
- *   KEY2 short : the next effect (Link)
+ *   KEY2 short : the next effect (Rocket)
  *   KEY2 long  : the menu
  */
 /* (the rest of the firmware is built for size; this needs speed) */
@@ -651,7 +651,7 @@ static void fluid_frame(void)
 	show();
 }
 
-static void to_next(void) { fx_stop(); link_start(); }
+static void to_next(void) { fx_stop(); rocket_start(); }
 static void fluid_exit(void)
 {
 	fx_stop();

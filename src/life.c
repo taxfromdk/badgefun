@@ -694,8 +694,8 @@ static void black_start(void)
 
 static void (*const show_list[])(void) = {
 	fluid_start,
-	roto_start, show_life, march_start, swarm_start,       /* (Road, Sponge, Skim, Bulb and Julia are left out) */
-	gasket_start, mandel_start, ship_start,
+	roto_start, rocket_start, show_life, march_start,      /* (Road, Sponge, Skim, Bulb and Julia are left out) */
+	swarm_start, gasket_start, mandel_start, ship_start,   /* (Hole is set aside: put hole_start here) */
 	link_start,
 	white_start, black_start,              /* last, and not part of the round: only at the start */
 };
@@ -751,7 +751,7 @@ static void show_play(void)
 	 * its time at each of its four places; the others carry on from where
 	 * they were. */
 	void (*now)(void) = show_list[show_idx];
-	uint32_t turn = (now == fluid_start ? 8 : now == show_life ? 9 : now == march_start ? 6
+	uint32_t turn = (now == fluid_start || now == hole_start ? 8 : now == show_life ? 9 : now == march_start ? 6
 	               : now == swarm_start ? 8 : now == gasket_start ? 6 : now == ship_start ? 9
 	               : now == mandel_start ? 6 : now == julia_start ? 12 : now == black_start || now == white_start ? 3 : 6) * 1600u;
 	if (now == mandel_start)
@@ -763,6 +763,8 @@ static void show_play(void)
 	show_began = TMOS_GetSystemClock();
 	show_deadline = show_began + turn;
 	show_list[show_idx]();
+	if (now == rocket_start)                           /* one launch: how long, it knows once it has begun */
+		show_deadline = show_began + rocket_ticks();
 	btn_onLongPress(KEY1, show_off);       /* in place of that one's own use of it */
 }
 
@@ -879,6 +881,7 @@ static int fx_ms;
 volatile uint8_t stream_every;
 static uint8_t  st_fails;                  /* frames not sent, in a row      */
 static uint16_t st_seq, st_frames, st_sent, st_failed;
+static uint32_t st_bytes;                  /* of frames, as sent */
 static uint32_t st_end, st_draw, st_pub, st_usb, st_maxf, st_told;
 static uint32_t st_wait, st_cyc0, st_prof[4], st_mark;
 volatile uint32_t isr_count, isr_busy;     /* LED interrupts, and passes of their waiting loop */
@@ -931,10 +934,47 @@ static void frame_out(uint32_t began)
 	st_seq++;
 	if (stream_every && st_seq % stream_every == 0) {
 		int fade = show_fade();
-		uint8_t head[8] = { 0xa5, 0x5a, 'F', 'R', (uint8_t)st_seq, (uint8_t)(st_seq >> 8),
-		                    (uint8_t)(fade > 255 ? 255 : fade), (uint8_t)(show_on ? show_idx : 255) };
-		if (cdc_tx_fast(head, sizeof(head), 3000) == 0
-		    && cdc_tx_fast((uint8_t *)gray_back, sizeof(gray_back), 3000) == 0) {
+		/* The frame goes out packed, a USB packet at a time: after the head
+		 * (mark, number, fade, scene, and the time in ms since the start),
+		 * the 704 bytes of gray_back - first the low byte of each of its 352
+		 * columns, then the high bytes, so that like lies by like - as runs. A byte c below 128: the c + 1 bytes after
+		 * it as they are. From 128: the one byte after it, c - 125 times
+		 * (3 to 130). */
+		uint32_t ticks = TMOS_GetSystemClock();
+		uint32_t ms = ticks / 8 * 5 + ticks % 8 * 5 / 8;   /* when it was shown */
+		uint8_t pk[64] = { 0xa5, 0x5a, 'F', 'Z', (uint8_t)st_seq, (uint8_t)(st_seq >> 8),
+		                   (uint8_t)(fade > 255 ? 255 : fade), (uint8_t)(show_on ? show_idx : 255),
+		                   (uint8_t)ms, (uint8_t)(ms >> 8), (uint8_t)(ms >> 16), (uint8_t)(ms >> 24) };
+		const uint8_t *src = (const uint8_t *)gray_back;
+		int n = 12, lit = -1, ok = 1;                       /* lit: where the count of the open stretch of plain bytes is */
+		/* (Only full packets but the last: a short one ends the PC's read,
+		 * and it takes half a millisecond to begin the next.) */
+#define PUT(x) do { pk[n++] = (x); if (n == 64) { ok = ok && cdc_tx_fast(pk, 64, 3000) == 0; st_bytes += 64; n = 0; lit = -1; } } while (0)
+		for (int half = 0; half < 2; half++) {
+			const uint8_t *p = src + half, *end = p + sizeof(gray_back);
+			while (p < end && ok) {
+				uint8_t b = *p;
+				const uint8_t *q = p + 2, *stop = end - p > 260 ? p + 260 : end;
+				while (q < stop && *q == b) q += 2;            /* how many alike? (130 at the most) */
+				if (q - p >= 6) {
+					PUT((uint8_t)(125 + ((q - p) >> 1)));
+					PUT(b);
+					lit = -1;
+					p = q;
+				} else {
+					if (lit < 0) { lit = n; PUT(0); }              /* (if that filled the packet, it stays a stretch of one) */
+					else pk[lit]++;
+					PUT(b);
+					p += 2;
+				}
+			}
+		}
+#undef PUT
+		if (ok && n) {
+			ok = cdc_tx_fast(pk, n, 3000) == 0;
+			st_bytes += (uint32_t)n;
+		}
+		if (ok) {
 			st_sent++;
 			st_fails = 0;
 		} else {
@@ -966,7 +1006,7 @@ static void frame_out(uint32_t began)
 		 * deepest point of every frame) */
 		static const char keys[] =
 			"fx\0fps\0v\0up\0scene\0draw\0pub\0usb\0maxf\0sent\0fail\0every\0wait\0p0\0p1\0p2\0p3\0"
-			"irq\0busy\0cyc\0flash\0fmax\0code\0vars\0heap\0stk\0rmax\0quick\0rst\0";
+			"irq\0busy\0cyc\0flash\0fmax\0code\0vars\0heap\0stk\0rmax\0quick\0rst\0bytes\0";
 		const uint32_t vals[] = {
 			(uint32_t)(uintptr_t)fx_frame, st_frames, 0, now / 1600, (uint32_t)(show_on ? show_idx : -1),
 			CYC_US(st_draw / n), CYC_US(st_pub / n), CYC_US(st_usb / n), CYC_US(st_maxf), st_sent, st_failed,
@@ -975,7 +1015,7 @@ static void frame_out(uint32_t began)
 			(uint32_t)((uintptr_t)_data_lma + (_edata - _data_vma)), FLASH_SIZE,
 			(uint32_t)((uintptr_t)_highcode_vma_end - RAM_START), (uint32_t)(_ebss - _highcode_vma_end),
 			(uint32_t)((char *)_sbrk(0) - _ebss), stack_peak(), (uint32_t)((uintptr_t)_eusrstack - RAM_START),
-			!pins_differ, R8_RESET_STATUS & RB_RESET_FLAG };
+			!pins_differ, R8_RESET_STATUS & RB_RESET_FLAG, st_bytes };
 		char msg[64], *p = msg;
 		const char *key = keys;
 		int ok = 1;
@@ -1005,6 +1045,7 @@ static void frame_out(uint32_t began)
 			cdc_tx_fast((uint8_t *)msg, (int)(p - msg), 2000);
 		}
 		st_frames = st_sent = st_failed = 0;
+		st_bytes = 0;
 		st_draw = st_pub = st_usb = st_maxf = 0;
 		st_wait = st_prof[0] = st_prof[1] = st_prof[2] = st_prof[3] = 0;
 		isr_count = isr_busy = 0;

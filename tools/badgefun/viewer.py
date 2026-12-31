@@ -34,8 +34,38 @@ import websockets
 
 import reel
 
-MAGIC = b"\xa5\x5aFR"
-FRAME = 8 + 8 * 44 * 2
+MAGIC = b"\xa5\x5aFR"             # a frame as the pages get it: 8 bytes of head, then the planes
+PACKED = b"\xa5\x5aFZ"            # a frame as the badge sends it: 12 bytes of head, then the planes packed
+HEAD = 12                         # mark, number (2), fade, scene, when it was shown in ms (4)
+PLANES = 8 * 44 * 2
+FRAME = 8 + PLANES + 4            # to the pages: mark, number, fade, scene; the planes; when
+
+
+def unpack(buf, at):
+    """The planes of a packed frame whose packed bytes begin at buf[at]: (planes, where they end),
+    or None if not all of it is there yet.
+
+    Packed are first the low bytes of the 352 columns, then the high bytes, as runs: a byte c below
+    128 is followed by c + 1 bytes as they are, one from 128 by one byte to be taken c - 125 times."""
+    out = bytearray()
+    while len(out) < PLANES:
+        if at + 1 >= len(buf):
+            return None
+        c = buf[at]
+        if c < 128:
+            if at + 2 + c > len(buf):
+                return None
+            out += buf[at + 1:at + 2 + c]
+            at += 2 + c
+        else:
+            out += bytes([buf[at + 1]]) * (c - 125)
+            at += 2
+    if len(out) != PLANES:
+        return bytes(PLANES), at        # spoilt: a dark frame, and on
+    planes = bytearray(PLANES)
+    planes[0::2] = out[:PLANES // 2]
+    planes[1::2] = out[PLANES // 2:]
+    return bytes(planes), at
 PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "viewer.html")
 SELF = os.path.abspath(__file__)
 WATCHED = [SELF, reel.__file__]             # when one of these changes, this program starts itself again
@@ -57,7 +87,7 @@ class Badge:
         self.clients = set()
         self.every = 1                      # what the pages have asked for
         self.told = None                    # what the badge says it is doing
-        self.bytes = self.frames = self.resyncs = 0
+        self.bytes = self.frames = self.resyncs = self.packed = 0
 
     # ---- the serial port ----
     def open(self):
@@ -118,19 +148,22 @@ class Badge:
     def parse(self):
         buf = self.buf
         while buf:
-            at = buf.find(MAGIC)
+            at = buf.find(PACKED)
             if at == 0:
-                if len(buf) < FRAME:
-                    return
+                done = unpack(buf, HEAD) if len(buf) >= HEAD else None
+                end = done[1] if done else len(buf)
                 # a frame cut short by the badge shows as a new one beginning inside it
-                inside = buf.find(MAGIC, 4, FRAME)
+                inside = buf.find(PACKED, 4, end)
                 if inside > 0 and self.plausible(inside):
                     self.resyncs += 1
                     del buf[:inside]
                     continue
+                if not done:
+                    return
                 self.frames += 1
-                self.send(bytes(buf[:FRAME]))
-                del buf[:FRAME]
+                self.packed += end
+                self.send(MAGIC + bytes(buf[4:8]) + done[0] + bytes(buf[8:12]))
+                del buf[:end]
                 continue
             text = buf[:at] if at > 0 else buf
             if at < 0:
@@ -209,8 +242,9 @@ class Badge:
             self.send(json.dumps({
                 "type": "link", "port": self.port or "", "want": self.every,
                 "bytes": round(self.bytes / span), "frames": round(self.frames / span, 1),
+                "packed": round(self.packed / self.frames) if self.frames else 0, "plain": HEAD + PLANES,
                 "resyncs": self.resyncs, "pages": len(self.clients), "page": version()}))
-            self.bytes = self.frames = 0
+            self.bytes = self.frames = self.packed = 0
 
 
 async def serve_page(reader, writer):

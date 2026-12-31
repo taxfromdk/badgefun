@@ -123,6 +123,7 @@
       <dl style="margin-top:12px">
         <dt>Arriving at the PC</dt><dd id="pcfps">–</dd>
         <dt>USB traffic</dt><dd id="bytes">–</dd>
+        <dt>Played</dt><dd id="played">–</dd>
         <dt>Frames missing here</dt><dd id="lost">–</dd>
         <dt>Stream lost its place</dt><dd id="resync">–</dd>
         <dt>Serial port</dt><dd id="port">–</dd>
@@ -271,7 +272,9 @@ const VERSION = "{{VERSION}}";
 function onLink(l) {
   if (l.page && l.page !== VERSION) { location.reload(); return; }
   $("pcfps").textContent = l.frames + " frames a second";
-  $("bytes").textContent = (l.bytes / 1000).toFixed(1) + " kB a second";
+  $("played").textContent = "by the badge's clock, " + Math.round(behindNow) + " ms behind";
+  $("bytes").textContent = (l.bytes / 1000).toFixed(1) + " kB a second"
+    + (l.packed ? ", a frame packed into " + l.packed + " bytes (" + Math.round(100 * l.packed / l.plain) + " % of " + l.plain + ")" : "");
   $("resync").textContent = l.resyncs + (l.resyncs === 1 ? " time" : " times");
   $("port").textContent = l.port || "badge not found";
   $("pages").textContent = l.pages;
@@ -287,7 +290,7 @@ function onLink(l) {
 
 function onFrame(buf) {
   const view = new DataView(buf);
-  if (buf.byteLength !== 712 || view.getUint32(0) !== 0xa55a4652) return;
+  if (buf.byteLength !== 716 || view.getUint32(0) !== 0xa55a4652) return;
   const seq = view.getUint16(4, true);
   if (lastSeq !== null && every > 0) {
     const gap = (seq - lastSeq) & 0xffff;
@@ -295,8 +298,26 @@ function onFrame(buf) {
   }
   lastSeq = seq;
   shown++;
-  if (!pending) requestAnimationFrame(() => { drawFrame(pending); pending = null; });
-  pending = view;
+  // Each frame says when the badge showed it, in ms by the badge's clock. They are played here at
+  // those times, a little behind: so the motion is as even as on the badge, however unevenly the
+  // frames arrive. `ahead` is the least by which this clock has been seen ahead of the badge's.
+  const now = performance.now(), stamp = view.getUint32(712, true);
+  const ahead1 = now - stamp;
+  if (ahead === null || ahead1 < ahead || ahead1 > ahead + 2000) ahead = ahead1;   // (far off: the badge has restarted)
+  queue.push([stamp, view]);
+  if (queue.length > 400) queue.splice(0, queue.length - 400);
+  if (!playing) { playing = true; requestAnimationFrame(play); }
+}
+
+const BEHIND = 100;               // ms: more than the unevenness of arrival
+let queue = [], ahead = null, playing = false, behindNow = 0;
+function play() {
+  const now = performance.now();
+  if (ahead !== null) ahead += 0.0002 * 16;       // let it creep up, so that it follows clocks that drift apart
+  let due = null;
+  while (queue.length && queue[0][0] + ahead + BEHIND <= now) due = queue.shift();
+  if (due) { drawFrame(due[1]); behindNow = now - (due[0] + ahead); }
+  if (queue.length) requestAnimationFrame(play); else playing = false;
 }
 
 function connect() {

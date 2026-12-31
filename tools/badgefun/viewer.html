@@ -108,6 +108,7 @@
         <dt>Longest frame</dt><dd id="maxf">–</dd>
         <dt>Frames sent / not sent</dt><dd id="sent">–</dd>
         <dt>Firmware, running for</dt><dd id="ver">–</dd>
+        <dt>Last start was after</dt><dd id="rst">–</dd>
       </dl>
       <canvas id="spark" width="1000" height="96" role="img" aria-label="Frames a second over the last two minutes"></canvas>
       <div class="cap" id="sparkcap">Frames a second over the last two minutes</div>
@@ -239,6 +240,10 @@ function onStat(s) {
   $("sent").textContent = s.sent + " / " + s.fail;
   $("sent").style.color = s.fail ? "var(--warn)" : "";
   $("ver").textContent = "V " + s.v + ", " + clock(s.up);
+  if (s.rst !== undefined) {
+    $("rst").textContent = {0: "a reset asked for", 1: "power on", 2: "a hang: the watchdog", 3: "the reset pin", 5: "waking up"}[s.rst] || "reason " + s.rst;
+    $("rst").style.color = s.rst === 2 ? "var(--bad)" : "";
+  }
   $("scene").textContent = s.name || (s.scene < 0 ? "outside the reel" : "number " + s.scene);
   const sum = s.draw + s.pub + s.usb || 1;
   for (const k of ["draw", "pub", "usb"]) $("b-" + k).style.width = (100 * s[k] / sum) + "%";

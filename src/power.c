@@ -4,8 +4,11 @@
 #include "button.h"
 #include "debug.h"
 
+void wdog_arm(int on);
+
 void poweroff()
 {
+	wdog_arm(0);
 	int low = key1_pulls_low(); // asked before the pins are let go
 
 	// Stop wasting energy

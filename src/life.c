@@ -418,6 +418,7 @@ publish:
 static uint8_t  show_on;
 static uint32_t show_deadline, show_began;
 
+static int show_fade(void) __attribute__((noinline));
 static int show_fade(void)
 {
 	if (!show_on)
@@ -435,16 +436,64 @@ static int show_fade(void)
 
 /* Show the frame drawn in gray_back: work out the port settings and on-time
  * for every period of every double column. */
-static void frame_out(uint32_t began);
+static void frame_out(uint32_t began) __attribute__((noinline));
 
+/* This runs from RAM, where code is several times faster than from flash:
+ * it is done for every frame, 176 times over, and working out the pins from
+ * flash took up to 9 ms of a frame. pin_code has, for each LED pin, its bit
+ * in its port (and 0x80 for port B); gray_on() fills it in and checks what
+ * is worked out here against led_dcol_masks(), which is used if they should
+ * ever differ. */
+static uint8_t pin_code[LED_COLS / 2 + 1];
+static uint8_t pins_differ;
+
+static inline __attribute__((always_inline)) uint32_t every_other(uint32_t x)   /* bit r -> bit 2r */
+{
+	x = (x | x << 8) & 0x00ff00ffu;
+	x = (x | x << 4) & 0x0f0f0f0fu;
+	x = (x | x << 2) & 0x33333333u;
+	x = (x | x << 1) & 0x55555555u;
+	return x;
+}
+
+/* The pins of port A and B to make outputs for the given LEDs of double
+ * column d (besides the column's own pin); returns how many LEDs are lit. */
+__HIGH_CODE
+static int dcol_pins(int d, uint32_t c1, uint32_t c2, uint32_t *pa, uint32_t *pb)
+{
+	if (d == 0) {                              /* the first LEDs of the first two columns are switched */
+		uint32_t t = (c1 ^ c2) & 1;
+		c1 ^= t;
+		c2 ^= t;
+	}
+	/* one bit per LED, row by row, is one bit per pin once a gap is made for the column's own pin */
+	uint32_t v = every_other(c1) | every_other(c2) << 1;
+	uint32_t low = (1u << d) - 1;
+	v = (v & low) | (v & ~low) << 1;
+	uint32_t a = 0, b = 0;
+	int n = 0;
+	for (const uint8_t *p = pin_code; v; v >>= 1, p++)
+		if (v & 1) {
+			uint32_t bit = 1u << (*p & 31);
+			if (*p & 0x80) b |= bit; else a |= bit;
+			n++;
+		}
+	*pa = a;
+	*pb = b;
+	return n;
+}
+
+__HIGH_CODE
 void gray_publish(void)
 {
 	uint32_t began = RTC_GetCycle32k();
 	int fade = show_fade();
 	for (int k = 0; k < 8; k++) {
 		for (int d = 0; d < LED_COLS / 2; d++) {
-			uint16_t c1 = gray_back[k][2 * d], c2 = gray_back[k][2 * d + 1];
-			uint32_t m[4] = { 0, 0, 0, 0 };
+			uint32_t c1 = gray_back[k][2 * d], c2 = gray_back[k][2 * d + 1];
+			if (!(c1 | c2) && !life_gray_it[k][d])
+				continue;                          /* dark, and dark already */
+			uint32_t m0 = 0, m1 = 0;
 			uint16_t it = 0;
 			/* All LEDs of a double column share one driving pin, so each
 			 * is dimmer the more are lit, and a short on-time does not give
@@ -452,18 +501,27 @@ void gray_publish(void)
 			 * every period and every number of LEDs lit together, measured
 			 * with a camera so that each period gives twice the light of
 			 * the one before, the same for any number lit. */
-			int n = __builtin_popcount(c1) + __builtin_popcount(c2);
-			if (n) {
+			if (c1 | c2) {
+				int n = dcol_pins(d, c1, c2, &m0, &m1);
+				m0 |= life_gray_out[d][0];
+				m1 |= life_gray_out[d][1];
+				if (pins_differ) {
+					uint32_t m[4];
+					led_dcol_masks(d, (uint16_t)c1, (uint16_t)c2, m);
+					m0 = m[0]; m1 = m[1];
+				}
 				it = gray_cal_it[n - 1][k];
 				if (fade < 256) {                  /* dimmer: every period shorter */
 					int t = (it & 0x7fff) * fade >> 8;
 					it = t < 3 ? 0 : (uint16_t)((it & 0x8000) | t);
 				}
-				led_dcol_masks(d, c1, c2, m);
 			}
+			/* (most of the panel is the same from one frame to the next) */
+			if (life_gray_it[k][d] == it && life_gray_dir[k][d][0] == m0 && life_gray_dir[k][d][1] == m1)
+				continue;
 			PFIC_DisableIRQ(TMR0_IRQn);
-			life_gray_dir[k][d][0] = m[0];
-			life_gray_dir[k][d][1] = m[1];
+			life_gray_dir[k][d][0] = m0;
+			life_gray_dir[k][d][1] = m1;
 			life_gray_it[k][d] = it;
 			PFIC_EnableIRQ(TMR0_IRQn);
 		}
@@ -481,8 +539,23 @@ void gray_on(void)
 		life_gray_out[d][0] = m[2];
 		life_gray_out[d][1] = m[3];
 	}
+	/* the quick way of working out the pins (dcol_pins): does it agree with the driver's? */
+	led_pin_codes(pin_code);
+	pins_differ = 0;
+	for (int d = 0; d < LED_COLS / 2; d++)
+		for (int t = 0; t < 13; t++) {
+			uint16_t c1 = (uint16_t)(t < 11 ? 1u << t : t == 11 ? 0x555 : 0x7ff);
+			uint16_t c2 = (uint16_t)(t < 11 ? 0x400u >> t : t == 11 ? 0x2aa : 0x7ff);
+			uint32_t m[4], a, b;
+			led_dcol_masks(d, c1, c2, m);
+			int n = dcol_pins(d, c1, c2, &a, &b);
+			if ((a | life_gray_out[d][0]) != m[0] || (b | life_gray_out[d][1]) != m[1]
+			    || n != __builtin_popcount(c1) + __builtin_popcount(c2))
+				pins_differ = 1;
+		}
 	TMR0_TimerInit(FREQ_SYS / SCAN_HZ);       /* the interrupt sets its own periods */
 	life_gray_active = 1;
+	wdog_arm(1);
 }
 
 /* For measuring the panel with a camera (tools/badgefun/graycal/): stop
@@ -526,8 +599,23 @@ void gray_fill(const uint8_t *p)
 	gray_publish();
 }
 
+/* The watchdog: while the effects run (from gray_on() to gray_off()) the
+ * main loop has to come round at least every half second (it resets the
+ * watchdog's count, see main()), or the chip is restarted. A hang - a stack
+ * grown into the heap, a loop that never ends - then costs a restart and
+ * not a press of the button inside the badge. The count goes up 458 times
+ * a second and restarts the chip on passing 255. */
+void wdog_arm(int on)
+{
+	WWDG_SetCounter(0);
+	WWDG_ResetCfg(on ? ENABLE : DISABLE);
+}
+
+volatile uint8_t hang_request;             /* the USB command "hang": stop dead, to try the watchdog */
+
 void gray_off(void)
 {
+	wdog_arm(0);
 	life_gray_active = 0;
 	TMR0_TimerInit((FREQ_SYS / 2000) / 2);    /* normal panel scan rate    */
 }
@@ -556,13 +644,63 @@ static void life_exit(void)
  * moment it is started, so stopping its frame task freezes it and starting
  * it again carries on from where it was. */
 static void show_life(void) { life_start(NULL); }
+
+/* White and Black: every LED fully lit, and nothing at all, drawn as fast
+ * as it goes. The reel opens with three seconds of each after the badge is
+ * switched on, and never again. They show how fast a frame can be when
+ * drawing it takes no time: Black with nothing for the LEDs to do, White
+ * with the most. */
+static void show_off(void);
+/* For measuring what lit LEDs cost: the USB command "blvl" and two bytes
+ * makes Black light every LED at the level of the first byte (0..255), and
+ * if the second is not 0 also do a fixed amount of pointless work per frame
+ * (timed as p0), to see how much slower the same work goes. */
+volatile uint8_t black_level, black_work;
+
+static uint8_t white;                      /* it is White that is playing */
+
+static void black_frame(void)
+{
+	int level = white ? 255 : black_level;
+	if (black_work) {
+		volatile uint32_t x = 0;
+		for (int i = 0; i < 50000; i++) x += (uint32_t)i;
+		prof(0);
+	}
+	for (int k = 0; k < 8; k++)
+		for (int x = 0; x < LED_COLS; x++)
+			gray_back[k][x] = (level >> k & 1) ? (uint16_t)((1u << LED_ROWS) - 1) : 0;
+	gray_publish();
+}
+
+static void black_start(void);
+static void white_start(void)
+{
+	black_start();
+	white = 1;
+}
+
+static void black_start(void)
+{
+	white = 0;
+	gray_on();
+	black_frame();
+	btn_onOnePress(KEY1, NULL);
+	btn_onLongPress(KEY1, NULL);
+	btn_onOnePress(KEY2, NULL);
+	btn_onLongPress(KEY2, show_off);
+	fx_start(black_frame, 1);
+}
+
 static void (*const show_list[])(void) = {
 	fluid_start,
 	roto_start, show_life, march_start, swarm_start,       /* (Road, Sponge, Skim, Bulb and Julia are left out) */
 	gasket_start, mandel_start, ship_start,
 	link_start,
+	white_start, black_start,              /* last, and not part of the round: only at the start */
 };
 #define SHOW_COUNT ((int)(sizeof(show_list) / sizeof(show_list[0])))
+#define REEL_COUNT (SHOW_COUNT - 2)        /* those that take turns */
 static uint8_t  show_on;
 static int      show_idx;
 static uint32_t show_deadline;
@@ -591,6 +729,7 @@ static void show_off(void)
 volatile uint8_t show_pick[16], show_picks;
 static uint8_t show_pos;
 
+static void show_play(void);
 static void show_next(void)
 {
 	fx_stop();
@@ -599,7 +738,13 @@ static void show_next(void)
 		show_pos = (uint8_t)((show_pos + 1) % show_picks);
 		show_idx = show_pick[show_pos] % SHOW_COUNT;
 	} else
-		show_idx = (show_idx + 1) % SHOW_COUNT;
+		show_idx = show_idx == REEL_COUNT ? REEL_COUNT + 1          /* after White, Black */
+		         : show_idx + 1 >= REEL_COUNT ? 0 : show_idx + 1;
+	show_play();
+}
+
+static void show_play(void)
+{
 	/* Every one has its fixed time, in seconds. Fluid starts afresh every
 	 * time (its memory is Life's too) and is cut before the name comes
 	 * back; Julia, Picture and Link are over when their time is up; Mandel gets
@@ -608,7 +753,7 @@ static void show_next(void)
 	void (*now)(void) = show_list[show_idx];
 	uint32_t turn = (now == fluid_start ? 8 : now == show_life ? 9 : now == march_start ? 6
 	               : now == swarm_start ? 8 : now == gasket_start ? 6 : now == ship_start ? 9
-	               : now == mandel_start ? 6 : now == julia_start ? 12 : 6) * 1600u;
+	               : now == mandel_start ? 6 : now == julia_start ? 12 : now == black_start || now == white_start ? 3 : 6) * 1600u;
 	if (now == mandel_start)
 		turn *= (uint32_t)mandel_tour(turn);
 	if (now == roto_start)
@@ -632,8 +777,15 @@ static int show_check(void)
 
 void show_start(void)
 {
+	static uint8_t opened;                 /* White and Black have been shown: they come once, after switching on */
 	show_on = 1;
-	show_idx = SHOW_COUNT - 1;
+	if (!opened) {
+		opened = 1;
+		show_idx = REEL_COUNT;
+		show_play();
+		return;
+	}
+	show_idx = REEL_COUNT - 1;
 	show_next();
 }
 
@@ -642,6 +794,7 @@ void show_stop(void) { show_on = 0; }
 static uint16_t life_task(tmosTaskID id, uint16_t events)
 {
 	if (events & EVT_TICK) {
+		frame_begins();
 #if STATIC_TEST
 		if (!paused)
 			frame++;
@@ -658,6 +811,7 @@ static uint16_t life_task(tmosTaskID id, uint16_t events)
 			else stall = 0;
 		}
 #endif
+		prof(0);                               /* the game itself */
 		render();
 		if (!show_check())
 			tmos_start_task(life_taskid, EVT_TICK, MS_TO_TMOS(FRAME_MS));
@@ -715,7 +869,8 @@ static int fx_ms;
  *    flash=<bytes of flash used> fmax=<of how many> code=<bytes of RAM
  *    holding code that has to run fast> vars=<RAM for variables>
  *    heap=<RAM handed out by malloc> stk=<the most stack used so far>
- *    rmax=<RAM in all>
+ *    rmax=<RAM in all> quick=<1: the quick way of working out pins is in use>
+ *    rst=<why the chip last started: 1 power, 2 the watchdog, 0 or 3 a reset asked for>
  * draw + pub + usb is the time of a frame. What is left of rmax after code,
  * vars, heap and stk has never been used. The stack's high mark is found by
  * filling the free memory with a pattern at the start (mem_paint(), called
@@ -725,8 +880,26 @@ volatile uint8_t stream_every;
 static uint8_t  st_fails;                  /* frames not sent, in a row      */
 static uint16_t st_seq, st_frames, st_sent, st_failed;
 static uint32_t st_end, st_draw, st_pub, st_usb, st_maxf, st_told;
+static uint32_t st_wait, st_cyc0, st_prof[4], st_mark;
+volatile uint32_t isr_count, isr_busy;     /* LED interrupts, and passes of their waiting loop */
 
-#define CYC_US(c) ((unsigned long)((c) * 15625u / 512u))   /* 32768 Hz cycles -> microseconds */
+/* Called by whatever starts drawing a frame: the time since the last one
+ * was shown has been waiting (the frame timer, other tasks). */
+void frame_begins(void)
+{
+	st_mark = RTC_GetCycle32k();
+	if (st_mark - st_end < 65536u) st_wait += st_mark - st_end;
+}
+
+/* For finding out where a frame's time goes: the time since the last mark
+ * (or the beginning of the frame) is added to part i (0..3). */
+void prof(int i)
+{
+	uint32_t now = RTC_GetCycle32k();
+	st_prof[i] += now - st_mark;
+	st_mark = now;
+}
+
 
 extern char _ebss[], _eusrstack[], _data_lma[], _data_vma[], _edata[], _highcode_vma_end[];
 extern void *_sbrk(ptrdiff_t incr);
@@ -752,6 +925,8 @@ static unsigned stack_peak(void)
 
 static void frame_out(uint32_t began)
 {
+	while (hang_request)
+		;
 	uint32_t shown = RTC_GetCycle32k();
 	st_seq++;
 	if (stream_every && st_seq % stream_every == 0) {
@@ -780,25 +955,61 @@ static void frame_out(uint32_t began)
 
 	uint32_t now = TMOS_GetSystemClock();
 	if (now - st_told >= 1600) {
-		char msg[128];
 		uint32_t n = st_frames ? st_frames : 1;
-		int len = snprintf(msg, sizeof(msg),
-				"stat fx=%p fps=%u v=%s up=%lu scene=%d draw=%lu pub=%lu usb=%lu maxf=%lu sent=%u fail=%u every=%u",
-				(void *)fx_frame, st_frames, BUILD_STAMP + 2, (unsigned long)(now / 1600),
-				show_on ? show_idx : -1, CYC_US(st_draw / n), CYC_US(st_pub / n), CYC_US(st_usb / n),
-				CYC_US(st_maxf), st_sent, st_failed, stream_every);
-		if (cdc_tx_fast((uint8_t *)msg, len, 2000) == 0) {
-			len = snprintf(msg, sizeof(msg), " flash=%u fmax=%u code=%u vars=%u heap=%u stk=%u rmax=%u\r\n",
-					(unsigned)((uintptr_t)_data_lma + (_edata - _data_vma)), FLASH_SIZE,
-					(unsigned)((uintptr_t)_highcode_vma_end - RAM_START), (unsigned)(_ebss - _highcode_vma_end),
-					(unsigned)((char *)_sbrk(0) - _ebss), stack_peak(),
-					(unsigned)((uintptr_t)_eusrstack - RAM_START));
-			cdc_tx_fast((uint8_t *)msg, len, 2000);
+		/* the 32 kHz clock is not exactly that: by the system clock, how long is one of its cycles? */
+		uint32_t cyc = RTC_GetCycle32k() - st_cyc0;
+		uint32_t span = (now - st_told) * 625u;                /* microseconds */
+#undef CYC_US
+#define CYC_US(c) ((uint32_t)((uint64_t)(c) * span / (cyc ? cyc : 1)))
+		/* (written out by hand, a USB packet at a time: the C library's
+		 * printf would need several hundred bytes of stack, here at the
+		 * deepest point of every frame) */
+		static const char keys[] =
+			"fx\0fps\0v\0up\0scene\0draw\0pub\0usb\0maxf\0sent\0fail\0every\0wait\0p0\0p1\0p2\0p3\0"
+			"irq\0busy\0cyc\0flash\0fmax\0code\0vars\0heap\0stk\0rmax\0quick\0rst\0";
+		const uint32_t vals[] = {
+			(uint32_t)(uintptr_t)fx_frame, st_frames, 0, now / 1600, (uint32_t)(show_on ? show_idx : -1),
+			CYC_US(st_draw / n), CYC_US(st_pub / n), CYC_US(st_usb / n), CYC_US(st_maxf), st_sent, st_failed,
+			stream_every, CYC_US(st_wait / n), CYC_US(st_prof[0] / n), CYC_US(st_prof[1] / n),
+			CYC_US(st_prof[2] / n), CYC_US(st_prof[3] / n), isr_count, isr_busy, cyc,
+			(uint32_t)((uintptr_t)_data_lma + (_edata - _data_vma)), FLASH_SIZE,
+			(uint32_t)((uintptr_t)_highcode_vma_end - RAM_START), (uint32_t)(_ebss - _highcode_vma_end),
+			(uint32_t)((char *)_sbrk(0) - _ebss), stack_peak(), (uint32_t)((uintptr_t)_eusrstack - RAM_START),
+			!pins_differ, R8_RESET_STATUS & RB_RESET_FLAG };
+		char msg[64], *p = msg;
+		const char *key = keys;
+		int ok = 1;
+		memcpy(p, "stat", 4); p += 4;
+		for (unsigned i = 0; i < sizeof(vals) / sizeof(vals[0]) && ok; i++) {
+			*p++ = ' ';
+			while (*key) *p++ = *key++;
+			key++;
+			*p++ = '=';
+			if (i == 2) {                                      /* the build, as it is written */
+				for (const char *b = BUILD_STAMP + 2; *b; b++) *p++ = *b;
+			} else {
+				uint32_t v = vals[i];
+				char digits[10];
+				int nd = 0;
+				if (i == 4 && (int32_t)v < 0) { *p++ = '-'; v = 0u - v; }
+				do { digits[nd++] = (char)('0' + v % 10); v /= 10; } while (v);
+				while (nd) *p++ = digits[--nd];
+			}
+			if (p - msg > 40) {                                /* room for one more is not certain: send */
+				ok = cdc_tx_fast((uint8_t *)msg, (int)(p - msg), 2000) == 0;
+				p = msg;
+			}
+		}
+		if (ok) {
+			*p++ = '\r'; *p++ = '\n';
+			cdc_tx_fast((uint8_t *)msg, (int)(p - msg), 2000);
 		}
 		st_frames = st_sent = st_failed = 0;
 		st_draw = st_pub = st_usb = st_maxf = 0;
-		st_told = now;
-		st_end = RTC_GetCycle32k();                        /* the telling is not part of the next frame */
+		st_wait = st_prof[0] = st_prof[1] = st_prof[2] = st_prof[3] = 0;
+		isr_count = isr_busy = 0;
+		st_told = TMOS_GetSystemClock();
+		st_end = st_cyc0 = RTC_GetCycle32k();                        /* the telling is not part of the next frame */
 	}
 }
 
@@ -827,17 +1038,29 @@ static void gray_dump(void)
 	cdc_tx_poll((uint8_t *)"END\r\n", 5, 20);
 }
 
+/* The next frame: after fx_ms, or - for those that ask for 2 ms or less,
+ * which is to say as soon as possible - at once, as soon as the other
+ * tasks have had their turn. */
+static void fx_again(void)
+{
+	if (fx_ms <= 2)
+		tmos_set_event(fx_taskid, EVT_TICK);
+	else
+		tmos_start_task(fx_taskid, EVT_TICK, MS_TO_TMOS(fx_ms));
+}
+
 static uint16_t fx_task(tmosTaskID id, uint16_t events)
 {
 	if (events & EVT_TICK) {
 		if (fx_frame) {
+			frame_begins();
 			fx_frame();
 			if (gray_dump_request) {
 				gray_dump_request = 0;
 				gray_dump();
 			}
 			if (!show_check())
-				tmos_start_task(fx_taskid, EVT_TICK, MS_TO_TMOS(fx_ms));
+				fx_again();
 		}
 		return events ^ EVT_TICK;
 	}
@@ -848,7 +1071,7 @@ void fx_start(void (*frame)(void), int ms)
 {
 	fx_frame = frame;
 	fx_ms = ms;
-	tmos_start_task(fx_taskid, EVT_TICK, MS_TO_TMOS(ms));
+	fx_again();
 }
 
 void fx_stop(void)

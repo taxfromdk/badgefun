@@ -229,7 +229,7 @@ static uint32_t combine_cols(uint16_t col1_val, uint16_t col2_val)
 /* The port settings that light the given pixels of a double column, without
  * applying them: m[0], m[1] = pins of port A / B to make outputs, m[2], m[3]
  * = their output levels (only the column's own pin is high). */
-void led_dcol_masks(int dcol, uint16_t col1_val, uint16_t col2_val, uint32_t m[4])
+static void led_dcol_masks_slow(int dcol, uint16_t col1_val, uint16_t col2_val, uint32_t m[4])
 {
 	if (dcol == 0) {
 		uint16_t b1 = col1_val & 0x01;
@@ -249,6 +249,77 @@ void led_dcol_masks(int dcol, uint16_t col1_val, uint16_t col2_val, uint32_t m[4
 			m[led_pins[i].bank == &g_PinBanks.A ? 0 : 1] |= led_pins[i].pin_mask;
 		val >>= 1;
 	}
+}
+
+#include "led_spread.h"
+
+/* The same, four bits at a time with the tables of led_spread.h: this is
+ * done 176 times for every frame of the effects. */
+static uint32_t every_other(uint32_t x)        /* bit r -> bit 2r */
+{
+	x = (x | x << 8) & 0x00ff00ffu;
+	x = (x | x << 4) & 0x0f0f0f0fu;
+	x = (x | x << 2) & 0x33333333u;
+	x = (x | x << 1) & 0x55555555u;
+	return x;
+}
+
+static void led_dcol_masks_fast(int dcol, uint16_t col1_val, uint16_t col2_val, uint32_t m[4])
+{
+	if (dcol == 0) {                           /* first LEDs of the first two columns are switched */
+		uint16_t b1 = col1_val & 0x01;
+		uint16_t b2 = col2_val & 0x01;
+		col1_val = (col1_val & 0xFFFE) | b2;
+		col2_val = (col2_val & 0xFFFE) | b1;
+	}
+	/* one bit per LED of the double column, row by row ... */
+	uint32_t val = (every_other(col1_val) | every_other(col2_val) << 1) & ((1u << (2 * LED_ROWS)) - 1);
+	/* ... is one bit per pin, once a gap is made for the column's own pin */
+	uint32_t low = (1u << dcol) - 1;
+	val = (val & low) | (val & ~low) << 1;
+	uint32_t a = 0, b = 0;
+	for (int n = 0; val; n++, val >>= 4) {
+		a |= led_spread[0][n][val & 15];
+		b |= led_spread[1][n][val & 15];
+	}
+	m[0] = m[1] = m[2] = m[3] = 0;
+	if (led_pins[dcol].bank == &g_PinBanks.A)
+		m[0] = m[2] = led_pins[dcol].pin_mask;
+	else
+		m[1] = m[3] = led_pins[dcol].pin_mask;
+	m[0] |= a;
+	m[1] |= b;
+}
+
+/* The tables are made from led_pins by a script; should they ever not match
+ * it (the pins changed, the script not run), the slow way is used. */
+void led_dcol_masks(int dcol, uint16_t col1_val, uint16_t col2_val, uint32_t m[4])
+{
+	static uint8_t checked;                    /* 0: not yet, 1: the tables are right, 2: they are not */
+	if (!checked) {
+		checked = 1;
+		for (int d = 0; d < LED_PINCOUNT - 1 && checked == 1; d++)
+			for (int t = 0; t < 12; t++) {
+				uint16_t c1 = (uint16_t)(t < 11 ? 1u << t : 0x555), c2 = (uint16_t)(t < 11 ? 0x400u >> t : 0x2aa);
+				uint32_t x[4], y[4];
+				led_dcol_masks_slow(d, c1, c2, x);
+				led_dcol_masks_fast(d, c1, c2, y);
+				if (x[0] != y[0] || x[1] != y[1] || x[2] != y[2] || x[3] != y[3])
+					checked = 2;
+			}
+	}
+	if (checked == 1)
+		led_dcol_masks_fast(dcol, col1_val, col2_val, m);
+	else
+		led_dcol_masks_slow(dcol, col1_val, col2_val, m);
+}
+
+/* For every LED pin, in the order of led_pins: its bit number in its port,
+ * with 0x80 added for port B. For code that works out pin settings itself. */
+void led_pin_codes(uint8_t code[LED_PINCOUNT])
+{
+	for (int i = 0; i < LED_PINCOUNT; i++)
+		code[i] = (uint8_t)(__builtin_ctz(led_pins[i].pin_mask) | (led_pins[i].bank == &g_PinBanks.A ? 0 : 0x80));
 }
 
 /* All LED pins of port A / B. */

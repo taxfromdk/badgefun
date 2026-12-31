@@ -32,19 +32,20 @@ import tty
 
 import websockets
 
-from reel import NAMES
+import reel
 
 MAGIC = b"\xa5\x5aFR"
 FRAME = 8 + 8 * 44 * 2
 PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "viewer.html")
 SELF = os.path.abspath(__file__)
-STARTED = os.path.getmtime(SELF)
+WATCHED = [SELF, reel.__file__]             # when one of these changes, this program starts itself again
+STARTED = [os.path.getmtime(f) for f in WATCHED]
 
 
 def version():
     """Of the page and this program together: when the newer of the two was last changed.
     A page that finds itself older than this loads itself again."""
-    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(max(os.path.getmtime(PAGE), os.path.getmtime(SELF))))
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(max(os.path.getmtime(f) for f in [PAGE] + WATCHED)))
 
 
 class Badge:
@@ -156,7 +157,7 @@ class Badge:
         for key, value in re.findall(r"(\w+)=(\S+)", line):
             stat[key] = int(value) if key != "v" and re.fullmatch(r"-?\d+", value) else value
         scene = stat.get("scene", -1)
-        stat["name"] = NAMES[scene] if 0 <= scene < len(NAMES) else ""
+        stat["name"] = reel.NAMES[scene] if 0 <= scene < len(reel.NAMES) else ""
         self.told = stat.get("every")
         self.send(json.dumps(stat))
 
@@ -196,7 +197,7 @@ class Badge:
         last = time.monotonic()
         while True:
             await asyncio.sleep(1)
-            if os.path.getmtime(SELF) != STARTED:       # this program has been changed: start as the new one
+            if [os.path.getmtime(f) for f in WATCHED] != STARTED:   # this program has been changed: start as the new one
                 self.close()
                 os.execv(sys.executable, [sys.executable, SELF] + sys.argv[1:])
             if self.fd is None:

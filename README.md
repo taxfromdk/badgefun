@@ -31,10 +31,11 @@ switched on.
 | Ship | The same sponge from a ship that weaves, rolls and fires pairs of lights that bounce off the walls. |
 | Skim | A flight low over a single Menger cube. Shots fall toward it and bounce. |
 | Bulb | The same over a ball cut from a Menger sponge that slowly warps. |
+| Rocket | Fireworks over a ground of grid lines, seen by a hand-held camera under a few stars: one rocket (sometimes two or three) has its fuse glow, climbs leaning some way leaving glows in the air, and bursts into parts that may burst again, up to four times; every burst lights up the whole picture. Each round is drawn anew: how many parts, how long they burn, which glimmer, which are duds. |
 | Mandel | Dives into two places of the Mandelbrot set, spinning. |
 | Julia | Julia sets, turning slowly: from the plain disc of c = 0 the parameter glides to two well known values (Douady's rabbit, then strings of swirls that fill the panel's width) and back, in twelve seconds. |
 | Link | The address of this repository rolling by, right to left. |
-| Show | The reel: all of the above except Road, Sponge, Skim, Bulb and Julia, each for a fixed time, in this order: Fluid 8 seconds (the name and the stirring), Picture 9 (its tour once), Life 9, Teapot 6, Swarm 8, Gasket 6, Mandel 12 (6 at each of its two places), Ship 9, Link 11 (one pass): 78 seconds in all. Each fades out and the next in. All but Fluid, Picture and Link pick up where they left off. |
+| Show | The reel: all of the above except Road, Sponge, Skim, Bulb and Julia, each for a fixed time, in this order: Fluid 8 seconds (the name and the stirring), Picture 9 (its tour once), Rocket 4 to 12 (one round of fireworks), Life 9, Teapot 6, Swarm 8, Gasket 6, Mandel 12 (6 at each of its two places), Ship 9, Link 11 (one pass): some 86 seconds in all. After switching on it opens, once, with three seconds of White (every LED lit) and three of Black. Each fades out and the next in. All but Fluid, Picture, Rocket and Link pick up where they left off. |
 | Cal | Three test screens for judging the grey levels. |
 
 The badge starts in **Show**. All of it is fixed-point arithmetic on a
@@ -163,6 +164,24 @@ RAM is the tight resource. If you add state, check `_ebss` in the build
 (`nm build/badgemagic-ch582.elf | grep _ebss`): it has to stay a few
 kilobytes below the stack top at `0x2000b800`, or the badge restarts in a
 loop.
+
+## Watching the badge from a PC
+
+The badge can send every frame it shows, and once a second its own figures
+(its build, frames a second, how the time of a frame divides between
+drawing, working out the LED timing and sending, and how full its flash,
+RAM, stack and heap are), over USB.
+`tools/badgefun/viewer.py` passes them on to web browsers:
+
+    python3 tools/badgefun/viewer.py        # then open http://localhost:9000
+
+The page shows the panel (in the LED colour you pick) and the figures, and
+decides with a slider how many frames the badge sends: none (0), every one (1, to begin with) or one in N, up to 16. It is
+served on all network interfaces; `--host 127.0.0.1` keeps it to the PC. The
+page shows its own version and loads itself again when the page or
+`viewer.py` has been changed; `viewer.py` then starts itself again too. Sending a frame takes the badge
+about a millisecond. Needs the Python package `websockets`. The format is
+described at `frame_out()` in `src/life.c`.
 
 ## Licence and credits
 

@@ -59,7 +59,7 @@ static int      reach;                     /* how far the dark got, of the way t
 
 /* Steps (times 256, with a smooth fraction) until z escapes, or -1 if it
  * has not after LIMIT steps. */
-__HIGH_CODE
+/* (from flash: Julia is not in the reel, and the RAM is needed elsewhere) */
 static int escape(int32_t x, int32_t y, int32_t cx, int32_t cy)
 {
 	for (int it = 0; it < LIMIT; it++) {
@@ -80,7 +80,6 @@ static int escape(int32_t x, int32_t y, int32_t cx, int32_t cy)
 	return -1;
 }
 
-__HIGH_CODE
 static void render(int32_t cx, int32_t cy, int32_t ax, int32_t ay)
 {
 	for (int py = 0; py < LED_ROWS; py++) {

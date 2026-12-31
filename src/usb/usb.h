@@ -5,6 +5,7 @@
 
 void cdc_fill_IN(uint8_t *buf, uint8_t len);
 int cdc_tx_poll(uint8_t *buf, int len, uint16_t timeout_ms);
+int cdc_tx_fast(uint8_t *buf, int len, uint32_t timeout_us);
 void cdc_onWrite(void (*cb)(uint8_t *buf, uint16_t len));
 
 void hiddev_fill_IN(uint8_t *buf, uint8_t len);

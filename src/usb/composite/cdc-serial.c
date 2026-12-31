@@ -120,11 +120,13 @@ static void data_ep_handler()
 		break;
 
 	case UIS_TOKEN_IN:
-		if (transferred == 0) {
-			transferred = 1;
-		} else {
-			set_handshake(DATA_EP_NUM, USB_NAK, 1, 0);
-		}
+		/* The packet has gone: offer nothing until there is a new one.
+		 * (Left as it was, the same packet went out again at the host's
+		 * next asking; the host throws such a repeat away, but if a new
+		 * packet was being put in just then, it was taken for sent and
+		 * the next one written over it: lost.) */
+		set_handshake(DATA_EP_NUM, USB_NAK, 1, 0);
+		transferred = 1;
 		break;
 	
 	default:
@@ -142,10 +144,10 @@ void cdc_fill_IN(uint8_t *buf, uint8_t len)
 	static int tog;
 
 	memcpy(data_ep_in, buf, len);
+	transferred = 0;                       /* before the packet is offered: it may go at once */
 	set_handshake(DATA_EP_NUM, USB_ACK, tog, len);
 
 	tog = !tog;
-	transferred = 0;
 }
 
 static int wait_until_sent(uint16_t timeout_ms)
@@ -175,6 +177,28 @@ int cdc_tx_poll(uint8_t *buf, int len, uint16_t timeout_ms)
 		return -1;
 
 	return 0;
+}
+
+/* As cdc_tx_poll(), but looking every 20 microseconds whether the packet has
+ * gone, not every millisecond: for sending a lot without waiting long.
+ * timeout_us is for each packet. */
+int cdc_tx_fast(uint8_t *buf, int len, uint32_t timeout_us)
+{
+	int i = 0;
+	for (;;) {
+		int n = len > tx_ep_desc.wMaxPacketSize ? tx_ep_desc.wMaxPacketSize : len;
+		cdc_fill_IN(buf + i, (uint8_t)n);
+		uint32_t left = timeout_us / 20;
+		while (!transferred) {
+			if (!left--)
+				return -1;
+			DelayUs(20);
+		}
+		i += n;
+		len -= n;
+		if (len <= 0)
+			return 0;
+	}
 }
 
 void cdc_onWrite(void (*cb)(uint8_t *buf, uint16_t len))

@@ -206,6 +206,22 @@ static void usb_rx(uint8_t *buf, uint16_t len)
 		show_picks = (uint8_t)n;
 		return;
 	}
+	if (len >= 6 && memcmp(buf, "blvl", 4) == 0) {      /* see black_frame() in life.c */
+		extern volatile uint8_t black_level, black_work;
+		black_level = buf[4];
+		black_work = buf[5];
+		return;
+	}
+	if (len >= 4 && memcmp(buf, "hang", 4) == 0) {      /* to try the watchdog: see wdog_arm() in life.c */
+		extern volatile uint8_t hang_request;
+		hang_request = 1;
+		return;
+	}
+	if (len >= 4 && memcmp(buf, "strm", 4) == 0) {      /* see frame_out() in life.c */
+		extern volatile uint8_t stream_every;
+		stream_every = len > 4 ? buf[4] : 0;
+		return;
+	}
 	if (len >= 4 && memcmp(buf, "gdmp", 4) == 0) {      /* see gray_dump() in life.c */
 		extern volatile uint8_t gray_dump_request;
 		gray_dump_request = 1;
@@ -275,6 +291,7 @@ static void enter_isp(uint8_t method)
 {
 	if (method != 'T' || !isp_known())
 		return;
+	wdog_arm(0);                           /* the bootloader knows nothing of it */
 	for (int n = 16; n < 64; n++)
 		PFIC_DisableIRQ(n);
 	leds_releaseall();
@@ -437,6 +454,7 @@ static uint16_t common_tasks(tmosTaskID task_id, uint16_t events)
 		}
 		hold = isBootKeyPressed() ? hold + 1 : 0;
 		if (hold > 10) {
+			wdog_arm(0);
 			reset_jump();
 		}
 		if (poweroff_pending && hold == 0) {
@@ -1155,6 +1173,7 @@ void handle_after_rx()
 
 int main()
 {
+	mem_paint();                           /* for measuring how much stack gets used: see life.c */
 #ifdef OTA_ENABLED
 	ReadImageFlag();
 #endif
@@ -1208,6 +1227,7 @@ int main()
 	memset(fb, 0, sizeof(fb));
 	fb_puts(BUILD_STAMP, sizeof(BUILD_STAMP), 4, 2);
 	DelayMs(1200);
+	memset(fb, 0, sizeof(fb));             /* (the reel opens with three seconds of black: see life.c) */
 	play_splash(&spl, 0, 0, badge_cfg.splash_speedT);
 
 	load_bmlist();
@@ -1233,6 +1253,7 @@ int main()
 	mode = GAME;
 	show_start();
 	while (1) {
+		WWDG_SetCounter(0);                /* still going round: see wdog_arm() in life.c */
 		TMOS_SystemProcess();
 	}
 }
@@ -1256,10 +1277,13 @@ void TMR0_IRQHandler(void)
 		if (life_gray_active) {
 			static uint8_t gk, gd, rested;
 			uint32_t period = FREQ_SYS / 500000;        /* 2 us: go on at once */
+			extern volatile uint32_t isr_count, isr_busy;
+			isr_count++;
 
 			R32_PA_DIR &= ~life_gray_mask[0];           /* all LEDs off */
 			R32_PB_DIR &= ~life_gray_mask[1];
 
+		next:
 			if (++gk >= 8) {
 				gk = 0;
 				if (++gd >= LED_COLS / 2)
@@ -1288,10 +1312,14 @@ void TMR0_IRQHandler(void)
 						period = it * 4;                /* 4 clock cycles a pass */
 					} else {
 						uint32_t w = it > 3 ? it - 3 : 1;
+						isr_busy += w;
 						asm volatile("1: nop\n addi %0,%0,-1\n bnez %0,1b" : "+r"(w));
 						R32_PA_DIR &= ~life_gray_mask[0];
 						R32_PB_DIR &= ~life_gray_mask[1];
 					}
+				} else {
+					goto next;                          /* nothing lit in this period: on to the next
+					                                     * one now, without an interrupt for it */
 				}
 			}
 			R32_TMR0_CNT_END = period;

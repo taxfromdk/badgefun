@@ -69,7 +69,7 @@ static inline int quick_sin(uint32_t a)
 	return (x * (32768 - abs(x))) >> 18;
 }
 
-__HIGH_CODE
+/* (from flash: Bulb is not in the reel, and the RAM is needed elsewhere) */
 static int bulb_dist(uint32_t x, uint32_t y, uint32_t z)
 {
 	int qx = (int)x - 32768, qy = (int)y - 32768, qz = (int)z - 32768;

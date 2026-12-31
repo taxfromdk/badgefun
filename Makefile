@@ -117,6 +117,8 @@ src/skim.c \
 src/bulb.c \
 src/mandel.c \
 src/julia.c \
+src/rocket.c \
+src/hole.c \
 src/fluid.c \
 src/link.c \
 

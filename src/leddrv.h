@@ -11,6 +11,7 @@
 void led_init();
 void leds_releaseall();
 void leds_off_fast(void);
+void led_pin_codes(uint8_t code[23]);
 void led_dcol_masks(int dcol, uint16_t col1_val, uint16_t col2_val, uint32_t m[4]);
 void led_port_masks(uint32_t *a, uint32_t *b);
 void led_write2dcol(int dcol, uint16_t col1_val, uint16_t col2_val);

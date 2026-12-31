@@ -11,6 +11,22 @@ the particles in the fluid, the turns of the ship and the cells of Life come
 out differently every time. (The picture above is one round, as the badge
 sent its frames to a PC.)
 
+## Steven Spielberg coded
+
+This project was directed, not typed. I have not touched the code directly:
+every line of the scenes, the tools, the build and flash scripts and this
+README was written by an AI agent ([Claude Code](https://claude.com/claude-code)),
+which also built the firmware, flashed the badge, measured the LEDs'
+brightness with a webcam and recorded the picture above. My part was the
+director's: saying what I wanted to see, looking at the badge, and saying
+what to change ("make the roll faster", "the fragments should glimmer",
+"cut two seconds from Life"), a few hundred times over. The commit history
+shows it: each of this project's own commits (those after FOSSASIA's) is
+co-authored by the agent.
+
+So take it as an example of what can be made that way, and read the code
+with that in mind.
+
 The badge is the cheap Bluetooth "LED name badge" built around a WCH CH582M
 chip, the one [FOSSASIA's Badge Magic](https://github.com/fossasia/badgemagic-firmware)
 firmware runs on. This is a fork of that firmware. Everything it could do is
@@ -29,7 +45,7 @@ switched on.
 
 | Name | What you see |
 |---|---|
-| Fluid | "TAX" written in ink on a sheet of water (Jos Stam's fluid solver). One to three bright particles fly in like fighter jets and stir it away; when the first one hits, the camera floats up and rolls a little. At the end the name grows back and the camera comes down. The letters are in the font of FOSSASIA's Badge Magic app, widened (`tools/badgefun/font.json`, Apache 2.0, by way of [xecaz/badge.magic.xecaz](https://github.com/xecaz/badge.magic.xecaz)). |
+| Fluid | A name ("TAX", or [your own](#your-own-name-for-fluid)) written in ink on a sheet of water (Jos Stam's fluid solver). One to three bright particles fly in like fighter jets and stir it away; when the first one hits, the camera floats up and rolls a little. At the end the name grows back and the camera comes down. The letters are in the font of FOSSASIA's Badge Magic app, widened (`tools/badgefun/font.json`, Apache 2.0, by way of [xecaz/badge.magic.xecaz](https://github.com/xecaz/badge.magic.xecaz)). |
 | Life | Conway's Game of Life on a 128 × 64 grid. Opens flat, one cell per LED, then the camera tilts and flies out into an orbit. |
 | Teapot | The Utah teapot in lines, spinning, with the camera leaning to and fro. Also a solid, raymarched teapot and a cube. (Called March before; the code still is.) |
 | Road | A fast ride down a corridor with text on both walls. |
@@ -147,6 +163,21 @@ that says yes, and jumps into it. The code is in `src/main.c`
   flash fails midway, the badge stays dark until `wchisp reset` or until USB
   is unplugged for a moment.
 
+## Your own name for Fluid
+
+Fluid opens with a name written in ink: "TAX" as it comes. To make it yours:
+
+    python3 tools/badgefun/make_fluid_text.py Ada
+    ./build.sh && ./flash.sh
+
+Any printable ASCII character will do (capitals, small letters, digits,
+signs; put a text with spaces in quotes), and the accented letters of the
+Badge Magic app's font. The text is fitted to the panel by itself: three or
+four letters are widened a little, five are set as the font has them, longer
+ones are squeezed, which stays easy to read up to eight letters or so.
+`--preview name.png` writes a picture to look at before flashing. The
+result is `src/fluid_text.h`.
+
 ## Your own picture for Picture
 
 The repository ships a test pattern. To use a picture of your own:
@@ -258,6 +289,8 @@ Apache License 2.0, like the firmware it is based on
 - [badge.magic.xecaz](https://github.com/xecaz/badge.magic.xecaz): the
   automatic detection of the KEY1 wiring.
 - WCH's libraries under `CH5xx_ble_firmware_library/` carry their own terms.
+- Everything new here was written by an AI agent, Claude Code, under
+  direction: see [Steven Spielberg coded](#steven-spielberg-coded).
 
 Changes from upstream: the files `src/life.c`, `march.c`, `road.c`,
 `roto.c`, `swarm.c`, `gasket.c`, `sponge.c`, `ship.c`, `skim.c`, `bulb.c`,
